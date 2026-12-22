@@ -83,9 +83,20 @@ Mis à jour le 22/12/2026. Ce qui reste à faire est dans `plan.md`.
 - Première vraie installation faite sur le stockage interne du CM1406, avec l'image du 22/12 au matin (KDE et XFCE ensemble à ce moment-là).
 - Image du 22/12 au soir (kernel `-permux7`, pilote OpenGL 0.2.11) : construite à 21:28, `verify-image.sh` passe, installation XFCE et KDE
   0 échec, démarrage en machine virtuelle KDE (session `elodie`) et XFCE (session `test`) OK. `release/permux-installer.img.xz` :
-  1 941 383 076 octets (1,81 Go, sous la limite GitHub de 2 Go par fichier joint).
+  1 941 383 076 octets (1,81 Go, sous la limite GitHub de 2 Go par fichier joint). Publiée dans la Release « Installer Beta 1.0.0 »
+  (`v-1.0.0-publicbeta.1`) du dépôt `permuxlinux/releases` : l'empreinte SHA-256 de l'asset GitHub est celle du fichier testé
+  (`20a0d69c…`).
 
 ## Dépôt APT
 
 - Servi par le Raspberry Pi (Docker, port local 59417, tunnel Cloudflare). La clé `45D8D44D10F016CD5A6870151423DC427A7CB848` est restée dessus.
 - `tools/upload_finish.sh` essayé pour de vrai : il demande serveur, utilisateur, mot de passe et dossier, envoie, fait signer, vérifie l'adresse publique.
+
+## GitHub
+
+- 22/12 : dépôt `https://github.com/permuxlinux/permux` créé avec tout le projet (347 fichiers, 1 commit, auteur
+  `EletrixTime <71174682+eletrixtime@users.noreply.github.com>` pour ne pas publier l'adresse personnelle). `tools/config.env` est ignoré
+  (modèle : `tools/config.env.example`), plus aucune adresse IP, aucun mot de passe ni chemin personnel dans les fichiers publiés.
+- `https://github.com/permuxlinux/.github` : `profile/README.md` écrit (page d'accueil de l'organisation). `website` et `wiki` laissés à l'utilisateur.
+- Image de l'installateur publiée par l'utilisateur dans `permuxlinux/releases` le 22/12 à 22:31 (Release `v-1.0.0-publicbeta.1`) : taille et SHA-256 vérifiés,
+  c'est bien l'image testée.

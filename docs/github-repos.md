@@ -6,12 +6,14 @@ Tous publics. Le projet tient dans un seul dépôt, plus l'organisation et le si
 |---|---|---|
 | `permux` | Debian 13 with a custom kernel and GPU drivers for the ASUS Chromebook CM14 / CM1406 (MediaTek MT8189) | le projet : kernel, pilotes, réglages, installateur, scripts, docs |
 | `.github` | Organisation profile | `profile/README.md`, la page d'accueil de l'organisation |
+| `releases` | Releases for the Permux Linux. | le README et les « Releases » : l'image de l'installateur (`permux-installer.img.xz`) à télécharger |
 | `website` | The website for the Permux Linux Project | le site (l'utilisateur s'en occupe) |
 | `wiki` | Documentation and notes | le wiki |
 
-**Images et kernel** : dans les « Releases » de `permux` (pas dans un dépôt git : GitHub refuse les fichiers de plus de 100 Mo dans un dépôt, et
-accepte jusqu'à 2 Go par fichier joint à une Release). `permux-installer.img.xz` fait 1,81 Go (1 941 383 076 octets) : il passe. L'image brute
-`permux-installer.img` fait 8,5 Go : ne pas la mettre sur GitHub, seulement le `.xz` et `SHA256SUMS`.
+**Images et kernel** : l'image est jointe à la Release du dépôt `releases` (`v-1.0.0-publicbeta.1`, « Installer Beta 1.0.0 »), pas
+versionnée dans un dépôt git : GitHub refuse les fichiers de plus de 100 Mo dans un dépôt, et accepte jusqu'à 2 Go par fichier joint à une Release.
+`permux-installer.img.xz` fait 1,81 Go (1 941 383 076 octets) : il passe. L'image brute `permux-installer.img` fait 8,5 Go : ne pas la
+mettre sur GitHub. Le kernel et les paquets sont servis par APT (`apt.permux.qd.je`).
 
 **Ce qui n'est pas publié** (voir `.gitignore`) : `downloads/`, `images/`, `release/`, `repo/`, `refs/` (travail d'autres personnes), `utils/`
 (image de récupération de Google), `tools/config.env` (réglages privés), les caches Python.

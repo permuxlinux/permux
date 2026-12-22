@@ -63,7 +63,7 @@ terminé et a été retiré.
 - [ ] Installer la nouvelle image depuis une clé, sur un vrai CM1406, avec KDE puis avec XFCE
 - [ ] Un essai complet par une autre personne
 - [ ] Copie de la clé de signature hors du Raspberry (`permux-sign.py backup`)
-- [ ] Dépôts GitHub : `docs/github-repos.md`. Historique propre, sans mot de passe, adresse IP ni nom d'utilisateur
+- [x] Dépôts GitHub : `docs/github-repos.md`. Historique propre, sans mot de passe, adresse IP ni nom d'utilisateur (fait le 22/12)
 - [ ] Vérifier que le nom Permux est libre
 
 **Matériel**
@@ -74,7 +74,7 @@ terminé et a été retiré.
 **Plus tard**
 - [ ] Vraies valeurs d'énergie dans le modèle du kernel, puis nouvelle mesure du placement par énergie
 - [ ] Kernel stable au lieu de `rc6-next`, avec nos patchs reportés
-- [ ] Envoyer le projet sur https://github.com/permuxlinux : un seul dépôt `permux`, `.github`, `website`, `wiki` (`docs/github-repos.md`). Fait : `tools/config.env` ignoré et réglages privés retirés des scripts
+- [x] Envoyer le projet sur https://github.com/permuxlinux : un seul dépôt `permux`, `.github`, `website`, `wiki` (`docs/github-repos.md`). Fait le 22/12 : `permux` et `.github` (profil) poussés ; réglages privés retirés, `tools/config.env` ignoré. Image publiée par l'utilisateur dans `permuxlinux/releases` (Release `v-1.0.0-publicbeta.1`), SHA-256 vérifiée. Reste : licence de nos outils
 - [ ] Installateur en anglais
 - [ ] Ajouter un fichier `copyright` (GPL-2.0, lien vers les sources) aux paquets du kernel, à la prochaine version
 - [ ] XFCE et Cinnamon sous Wayland, s'ils deviennent stables
