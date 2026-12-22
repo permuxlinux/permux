@@ -1,0 +1,152 @@
+#!/usr/bin/python3
+# Battery: charge, health, consumption, charge limit
+#
+#   permux battery                 charge, consumption, health
+#   permux battery watch           consumption, every 5 seconds (Ctrl+C to stop)
+#   permux battery limit 80        stop charging at 80 %: a battery that is always full wears out faster
+#   permux battery limit off       charge to 100 % again
+#   permux battery light 60        turn the light of the keyboard off after 60 seconds without a key or a touch (30 at first)
+#   permux battery light always    never turn it off
+#
+# The limit is kept by the embedded controller, so it also works while the Chromebook is switched off.
+import fcntl
+import glob
+import os
+import struct
+import subprocess
+import sys
+import time
+
+LIMIT = "/etc/permux/battery-limit"
+KEYBOARD, KEYBOARD_WATTS = "/sys/class/leds/chromeos::kbd_backlight", 2.35    # at 100 %, measured
+LIGHT = "/etc/permux/keyboard-light"        # seconds, for /usr/lib/permux/keyboard-light
+CHARGE_CONTROL, VERSION, SET, GET = 0x96, 2, 0, 1
+
+
+def usage(code):
+    lines = open(__file__, encoding="utf-8").read().splitlines()[1:]
+    print("\n".join(x[2:] for x in lines[:next(i for i, x in enumerate(lines) if not x.startswith("#"))]))
+    sys.exit(code)
+
+
+def battery():
+    for path in glob.glob("/sys/class/power_supply/*"):
+        if read(path, "type") == "Battery" and read(path, "scope") != "Device":     # not the one of a gamepad or a mouse
+            return path
+    sys.exit("No battery found.")
+
+
+def read(path, name, scale=1e6):
+    try:
+        text = open(f"{path}/{name}").read().strip()
+    except OSError:
+        return None
+    return int(text) / scale if text.lstrip("-").isdigit() else text
+
+
+def ec(command, version, data, size):
+    """Sends a command to the embedded controller through the cros_ec character device."""
+    with open("/dev/cros_ec", "r+b", buffering=0) as f:
+        buffer = bytearray(struct.pack("<5I", version, command, len(data), size, 0xFF) + data.ljust(size, b"\0"))
+        fcntl.ioctl(f, 0xC014EC00, buffer, True)
+        result = struct.unpack_from("<I", buffer, 16)[0]
+        if result:
+            sys.exit(f"The embedded controller refused (error {result}).")
+        return bytes(buffer[20:20 + size])
+
+
+def current_limit():
+    _, _, upper, _, _ = struct.unpack("<IbbBB", ec(CHARGE_CONTROL, VERSION, struct.pack("<IBBbb", 0, GET, 0, 0, 0), 8))
+    return upper if 0 < upper < 100 else None
+
+
+def set_limit(percent):
+    # It starts charging again 5 % below. -1 gives the charging back to the battery itself
+    low, high = (percent - 5, percent) if percent else (-1, -1)
+    ec(CHARGE_CONTROL, VERSION, struct.pack("<IBBbb", 0, SET, 0, low, high), 8)
+
+
+def power(path):
+    """Watts, positive when charging."""
+    current, voltage = read(path, "current_now"), read(path, "voltage_now")
+    status = read(path, "status")
+    if current is None or voltage is None:
+        return None
+    return abs(current) * voltage * (-1 if status == "Discharging" else 1)
+
+
+def show(path):
+    status, watts = read(path, "status"), power(path)
+    now, full, design = (read(path, f"charge_{x}") for x in ("now", "full", "full_design"))
+    amps = abs(read(path, "current_avg") or read(path, "current_now") or 0)
+    print(f"Charge       {read(path, 'capacity', 1):.0f} %, {status.lower()}")
+    if amps > 0.05 and status in ("Charging", "Discharging"):
+        hours = (full - now if status == "Charging" else now) / amps
+        print(f"Time left    {int(hours)} h {int(hours % 1 * 60):02d} to {'full' if status == 'Charging' else 'empty'}")
+    if watts is not None:
+        print(f"Power        {abs(watts):.1f} W {'into' if watts > 0 else 'out of'} the battery")
+    if full and design:
+        print(f"Health       {full / design * 100:.0f} % of its original capacity, {read(path, 'cycle_count', 1):.0f} charge cycles")
+    temperature = read(path, "temp", 10)
+    if temperature is not None:
+        print(f"Temperature  {temperature:.0f} °C")
+    try:
+        print(f"Limit        {open(LIMIT).read().strip()} %")
+    except OSError:
+        print("Limit        none (permux battery limit 80)")
+    light = read(KEYBOARD, "brightness", 1)
+    if light:
+        print(f"Keyboard     light at {light:.0f} %, uses about {light / 100 * KEYBOARD_WATTS:.1f} W")
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        show(battery())
+    elif args[0] == "watch":
+        path = battery()
+        while True:
+            print(f"{time.strftime('%H:%M:%S')}  {read(path, 'capacity', 1):.0f} %  {power(path):+.2f} W", flush=True)
+            time.sleep(5)
+    elif args[0] == "limit" and len(args) == 2 and (args[1] in ("off", "apply") or args[1].isdigit()):
+        if os.geteuid():
+            os.execvp("sudo", ["sudo", "--", __file__] + args)
+        if args[1] == "apply":  # at each start: the controller forgets it when it restarts
+            percent = int(open(LIMIT).read()) if os.path.exists(LIMIT) else None
+        else:
+            percent = None if args[1] in ("off", "100") else int(args[1])
+            if percent is not None and not 40 <= percent <= 95:
+                sys.exit("The limit goes from 40 to 95 %, or off.")
+        set_limit(percent)
+        if current_limit() != percent:
+            sys.exit("The embedded controller did not keep the limit.")
+        if args[1] == "apply":
+            return
+        if percent:
+            os.makedirs(os.path.dirname(LIMIT), exist_ok=True)
+            with open(LIMIT, "w") as f:
+                f.write(f"{percent}\n")
+            print(f"The battery stops charging at {percent} %.")
+        else:
+            if os.path.exists(LIMIT):
+                os.unlink(LIMIT)
+            print("The battery charges to 100 %.")
+    elif args[0] == "light" and len(args) == 2 and (args[1] == "always" or args[1].isdigit()):
+        if os.geteuid():
+            os.execvp("sudo", ["sudo", "--", __file__] + args)
+        seconds = 0 if args[1] == "always" else int(args[1])
+        if seconds and not 5 <= seconds <= 3600:
+            sys.exit("From 5 to 3600 seconds, or always.")
+        os.makedirs(os.path.dirname(LIGHT), exist_ok=True)
+        with open(LIGHT, "w") as f:
+            f.write(f"{seconds}\n")
+        subprocess.run(["systemctl", "restart", "permux-keyboard-light.service"], check=True)
+        print(f"The light of the keyboard goes off after {seconds} seconds." if seconds else "The light of the keyboard stays on.")
+    else:
+        usage(0 if args[0] in ("help", "-h", "--help") else 2)
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    pass

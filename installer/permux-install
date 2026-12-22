@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Installs the running Permux system onto a whole disk.
+
+  permux-install --list                     disks that can be used, as JSON
+  permux-install --config -                 installs, settings read as JSON on stdin
+  permux-install --config - --dry-run       checks the settings and prints the plan, changes nothing
+
+Progress is printed as "@@ <percent> <message>" lines, which the graphical installer reads.
+The kernel slots are written last: an interrupted installation leaves a disk that does not boot at all.
+"""
+import argparse
+import contextlib
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+SECTOR = 512
+KERNEL_START, KERNEL_SIZE = 8192, 262144
+BOOT_START, BOOT_SIZE = KERNEL_START + 2 * KERNEL_SIZE, 2097152
+ROOT_START = BOOT_START + BOOT_SIZE
+LINUX_DATA = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+MIN_DISK = 14 * 1000**3
+SPARE_PREFIX = "6.6."
+MOUNT_OPTIONS = "compress-force=zstd,noatime"
+SESSIONS = {"kde": "/usr/share/wayland-sessions/plasma.desktop", "xfce": "/usr/share/xsessions/xfce.desktop"}
+DESKTOPS = {"kde": "KDE Plasma", "xfce": "XFCE"}
+GROUPS = "sudo,audio,video,render,input,netdev,bluetooth,plugdev,lpadmin,dialout"
+# Only exist on the installation medium, like the permux-installer package
+LIVE_ONLY = ["/etc/sudoers.d/permux-live", "/etc/sddm.conf.d/permux-live.conf", "/etc/xdg/autostart/permux-installer.desktop"]
+EXCLUDES = ["/home/*", "/swap/*", "/tmp/*", "/var/tmp/*", "/var/log/journal/*", "/var/cache/apt/archives/*.deb",
+            "/var/lib/systemd/random-seed", "/var/lib/AccountsService/users/*", "/etc/ssh/ssh_host_*", "/lost+found"] + LIVE_ONLY
+
+
+class InstallError(Exception):
+    pass
+
+
+def run(*cmd, stdin=None, env=None):
+    r = subprocess.run(cmd, input=stdin, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       env={**os.environ, "LC_ALL": "C", **(env or {})})
+    if r.returncode:
+        raise InstallError(f"{cmd[0]} a échoué ({r.returncode}) :\n{r.stdout[-1500:]}")
+    return r.stdout
+
+
+def chroot(root, *cmd, **kw):
+    return run("chroot", root, "/usr/bin/env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", *cmd, **kw)
+
+
+def step(percent, message):
+    print(f"@@ {percent} {message}", flush=True)
+
+
+def part(disk, n):
+    return f"{disk}p{n}" if disk[-1].isdigit() else f"{disk}{n}"
+
+
+def disk_of(path):
+    """Whole disks holding the file system mounted at path."""
+    source = run("findmnt", "-nvo", "SOURCE", "-T", path).strip()
+    if not source.startswith("/dev/"):
+        return set()
+    names = run("lsblk", "-nrspo", "NAME,TYPE", source).splitlines()
+    return {line.split()[0] for line in names if line.split()[1] in ("disk", "loop")}
+
+
+def descendants(device):
+    for child in device.get("children") or []:
+        yield child
+        yield from descendants(child)
+
+
+def list_disks(source, allow_loop=False):
+    tree = json.loads(run("lsblk", "-Jbpo", "NAME,SIZE,MODEL,TRAN,RO,TYPE,LOG-SEC,PARTLABEL,MOUNTPOINTS"))["blockdevices"]
+    used = disk_of("/") | disk_of(source)
+    disks = []
+    for d in tree:
+        kinds = ("disk", "loop") if allow_loop else ("disk",)
+        if d["type"] not in kinds or d["ro"] or d["name"] in used or d["size"] < MIN_DISK or d["log-sec"] != SECTOR:
+            continue
+        if re.search(r"/(zram|ram|mtd|nbd)|boot\d$|rpmb$", d["name"]):
+            continue
+        below = list(descendants(d))
+        children = [c for c in below if c["type"] == "part"]
+        labels = {c.get("partlabel") for c in children}
+        mounts = list(dict.fromkeys(m for c in [d] + below for m in (c.get("mountpoints") or []) if m))
+        disks.append({"path": d["name"], "size": d["size"], "model": (d["model"] or "").strip(), "transport": d["tran"] or "",
+                      "internal": d["name"].startswith("/dev/mmcblk") and os.path.exists(d["name"] + "boot0"),
+                      "chromeos": {"KERN-A", "ROOT-A"} <= labels, "partitions": len(children), "mounts": mounts,
+                      "volumes": [c["name"] for c in below if c["type"] != "part"]})
+    return disks
+
+
+def check_config(c, source):
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", c.get("user", "")):
+        raise InstallError("Nom d'utilisateur invalide : lettres minuscules, chiffres, - et _ seulement.")
+    system = {line.split(":")[0]: int(line.split(":")[2]) for line in open(f"{source}/etc/passwd")}
+    if system.get(c["user"], 1000) < 1000:
+        raise InstallError("Ce nom d'utilisateur est réservé au système.")
+    if len(c.get("password", "")) < 4 or re.search(r"[\n\r\0]", c["password"]):
+        raise InstallError("Le mot de passe doit faire au moins 4 caractères.")
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", c.get("hostname", "")):
+        raise InstallError("Nom d'ordinateur invalide.")
+    if re.search(r"[:,\n\r\0]", c.get("fullname", "")):
+        raise InstallError("Le nom complet ne peut pas contenir « : » ni « , ».")
+    if c.get("desktop") not in SESSIONS or not os.path.exists(source + SESSIONS[c["desktop"]]):
+        raise InstallError("Ce bureau n'est pas présent sur le support d'installation.")
+    if not re.fullmatch(r"[a-z]{2,3}(,[a-z]{2,3})*", c.get("keyboard", "")):
+        raise InstallError("Clavier invalide.")
+    if ".." in c.get("timezone", "..") or not os.path.isfile(f"{source}/usr/share/zoneinfo/{c['timezone']}"):
+        raise InstallError("Fuseau horaire inconnu.")
+
+
+def kernels(source):
+    found = sorted(os.path.basename(p)[6:] for p in glob.glob(f"{source}/boot/Image-*"))
+    spare = [k for k in found if k.startswith(SPARE_PREFIX)]
+    main = [k for k in found if k not in spare]
+    if len(main) > 1 and os.uname().release in main:
+        main = [os.uname().release]
+    if len(main) != 1:
+        raise InstallError(f"Il faut exactement un kernel principal, trouvé : {main}")
+    return main[0], spare[0] if spare else main[0]
+
+
+def used_bytes(source):
+    s = os.statvfs(source)
+    return (s.f_blocks - s.f_bfree) * s.f_frsize
+
+
+def unmount(target):
+    """The desktop may be looking at a new file system for a moment."""
+    for _ in range(10):
+        if not subprocess.run(["umount", target], stderr=subprocess.DEVNULL).returncode:
+            return
+        time.sleep(1)
+    run("umount", target)
+
+
+def when_free(*cmd):
+    """The desktop may also be reading it for a moment."""
+    for _ in range(10):
+        try:
+            return run(*cmd)
+        except InstallError as e:
+            if "busy" not in str(e):
+                raise
+            time.sleep(2)
+    return run(*cmd)
+
+
+def release(disk, volumes):
+    """Closes what Debian opened on the disk by itself, such as the LVM volumes in which ChromeOS keeps its data."""
+    left = list(dict.fromkeys(reversed(volumes)))
+    while left:
+        busy = [v for v in left if subprocess.run(["dmsetup", "remove", v], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode]
+        if len(busy) == len(left):
+            break
+        left = busy
+    try:
+        os.close(os.open(disk, os.O_RDONLY | os.O_EXCL))
+    except OSError:
+        raise InstallError("Ce disque est encore utilisé par le système. Redémarre le Chromebook et recommence.") from None
+
+
+def geometry(disk, n):
+    """Start and size of a partition as the running kernel sees them."""
+    try:
+        return tuple(int(open(f"/sys/class/block/{os.path.basename(part(disk, n))}/{f}").read()) for f in ("start", "size"))
+    except OSError:
+        return None
+
+
+def partition(disk):
+    sectors = int(run("blockdev", "--getsz", disk))
+    root_size = (sectors - ROOT_START - 2048) // 2048 * 2048
+    layout = {1: (KERNEL_START, KERNEL_SIZE), 2: (KERNEL_START + KERNEL_SIZE, KERNEL_SIZE), 3: (BOOT_START, BOOT_SIZE), 4: (ROOT_START, root_size)}
+    # Without its signature an old volume cannot be opened again behind our back
+    for old in (part(disk, n) for n in range(1, 129)):
+        if os.path.exists(old):
+            subprocess.run(["wipefs", "-a", old], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # -Z fails on a damaged table although it does clear it
+    subprocess.run(["sgdisk", "-Z", disk], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run("wipefs", "-a", disk)
+    run("cgpt", "create", disk)
+    run("cgpt", "boot", "-p", disk)
+    for n, label in ((1, "KernelA"), (2, "KernelB")):
+        # Priority 0: not bootable until the very end
+        run("cgpt", "add", "-i", str(n), "-t", "kernel", "-b", str(KERNEL_START + (n - 1) * KERNEL_SIZE), "-s", str(KERNEL_SIZE),
+            "-l", label, "-S", "0", "-T", "0", "-P", "0", disk)
+    run("cgpt", "add", "-i", "3", "-t", LINUX_DATA, "-b", str(BOOT_START), "-s", str(BOOT_SIZE), "-l", "permux-boot", disk)
+    run("cgpt", "add", "-i", "4", "-t", LINUX_DATA, "-b", str(ROOT_START), "-s", str(root_size), "-l", "permux-root", disk)
+    # Writing with the old partitions still in the kernel would land in the wrong place, so its view is compared to the new table
+    for _ in range(5):
+        run("udevadm", "settle")
+        subprocess.run(["partprobe", disk], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run("udevadm", "settle")
+        if all(geometry(disk, n) == layout[n] and os.path.exists(part(disk, n)) for n in layout):
+            return
+        time.sleep(1)
+    raise InstallError("Le système ne voit pas les nouvelles partitions. Redémarre le Chromebook et recommence.")
+
+
+def copy(source, target, first, last, message, excludes=()):
+    cmd = ["rsync", "-aAXHSx", "--numeric-ids", "--info=progress2", "--no-inc-recursive"]
+    cmd += [f"--exclude={e}" for e in excludes] + [source.rstrip("/") + "/", target.rstrip("/") + "/"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "LC_ALL": "C"})
+    tail, shown, buffer = [], -1, b""
+    while chunk := p.stdout.read1(4096):
+        *lines, buffer = re.split(rb"[\r\n]", buffer + chunk)
+        for line in lines:
+            m = re.search(rb"\s(\d+)%", line)
+            if m:
+                now = first + (last - first) * int(m[1]) // 100
+                if now > shown:
+                    shown = now
+                    step(now, message)
+            elif line.strip():
+                tail = (tail + [line.decode(errors="replace")])[-15:]
+    # 24: files vanished while copying, normal on a running system
+    if p.wait() not in (0, 24):
+        raise InstallError("La copie a échoué :\n" + "\n".join(tail))
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, mode)
+
+
+def keep_wifi(root):
+    """Networks joined in the live session belong to its user: give them to everyone, or forget them if the password is not there."""
+    for path in glob.glob(f"{root}/etc/NetworkManager/system-connections/*"):
+        text = open(path).read()
+        if re.search(r"(?m)^key-mgmt=", text) and not re.search(r"(?m)^(psk|password)=.", text):
+            os.unlink(path)
+        else:
+            write(path, re.sub(r"(?m)^permissions=.*\n", "", text), 0o600)
+
+
+def keep_one_desktop(root, desktop):
+    """The medium has both desktops, the installed system only the chosen one. No Internet needed: this only removes packages."""
+    # Neither the kernel images nor their slots: they are made later
+    norebuild = f"{root}/boot/norebuild"
+    open(norebuild, "w").close()
+    chroot(root, "DEBIAN_FRONTEND=noninteractive", "apt-get", "-q", "-y", "purge", "permux-installer")
+    chroot(root, "permux", "desktop", "only", desktop)
+    os.unlink(norebuild)
+
+
+def allow_suspend(root):
+    """Closing the lid suspends, but only from the internal storage: a USB disk may not be back in time when it wakes up."""
+    for name in ("system/sleep.target", "system/suspend.target", "logind.conf.d/cm1406.conf"):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(f"{root}/etc/systemd/{name}")
+
+
+def configure(root, c, boot_uuid, root_uuid):
+    write(f"{root}/etc/fstab",
+          f"UUID={root_uuid} / btrfs {MOUNT_OPTIONS} 0 0\n"
+          f"UUID={boot_uuid} /boot ext4 defaults,noatime,errors=remount-ro 0 2\n"
+          "/swap/file.0 none swap sw 0 0\n")
+    write(f"{root}/etc/hostname", c["hostname"] + "\n")
+    hosts = open(f"{root}/etc/hosts").read()
+    write(f"{root}/etc/hosts", re.sub(r"(?m)^127\.0\.1\.1.*\n?", "", hosts).rstrip("\n") + f"\n127.0.1.1\t{c['hostname']}\n")
+
+    for line in open(f"{root}/etc/passwd").read().splitlines():
+        name, _, uid = line.split(":")[:3]
+        if 1000 <= int(uid) < 60000:
+            chroot(root, "userdel", name)
+    existing = {line.split(":")[0] for line in open(f"{root}/etc/group")}
+    groups = ",".join(g for g in GROUPS.split(",") if g in existing)
+    chroot(root, "useradd", "-m", "-u", "1000", "-s", "/bin/bash", "-c", c.get("fullname", ""), "-G", groups, c["user"])
+    chroot(root, "chpasswd", stdin=f"{c['user']}:{c['password']}\n")
+    chroot(root, "passwd", "-l", "root")
+
+    layouts = c["keyboard"]
+    keyboard = open(f"{root}/etc/default/keyboard").read()
+    keyboard = re.sub(r"(?m)^XKBLAYOUT=.*", f'XKBLAYOUT="{layouts}"', keyboard)
+    keyboard = re.sub(r"(?m)^XKBVARIANT=.*", f'XKBVARIANT="{"," * layouts.count(",")}"', keyboard)
+    write(f"{root}/etc/default/keyboard", keyboard)
+    write(f"{root}/etc/xdg/kxkbrc", f"[Layout]\nUse=true\nLayoutList={layouts}\nOptions=grp:alt_shift_toggle\nResetOldOptions=true\n")
+    write(f"{root}/etc/timezone", c["timezone"] + "\n")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(f"{root}/etc/localtime")
+    os.symlink(f"/usr/share/zoneinfo/{c['timezone']}", f"{root}/etc/localtime")
+
+    # SDDM (with KDE) preselects the last user, and this file is where it remembers it
+    if os.path.isdir(f"{root}/var/lib/sddm"):
+        write(f"{root}/var/lib/sddm/state.conf", f"[Last]\nSession={SESSIONS[c['desktop']]}\nUser={c['user']}\n")
+        chroot(root, "chown", "sddm:sddm", "/var/lib/sddm/state.conf")
+
+    if not c.get("ssh"):
+        for unit in ("ssh.service", "ssh.socket"):
+            with contextlib.suppress(InstallError):
+                chroot(root, "systemctl", "disable", unit)
+    keep_wifi(root)
+    # The first start of the new system is a trial for the driver, whatever the one of the USB disk was doing
+    if os.path.isdir(f"{root}/usr/lib/permux/gl"):
+        write(f"{root}/var/lib/permux/opengl-trial", "0\n")
+    # Empty, not "uninitialized": that word means "first boot" to systemd, which then enables every service again, SSH included
+    write(f"{root}/etc/machine-id", "", 0o444)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(f"{root}/var/lib/dbus/machine-id")
+    wants = f"{root}/etc/systemd/system/multi-user.target.wants/regenerate-ssh-host-keys.service"
+    if os.path.exists(f"{root}/etc/systemd/system/regenerate-ssh-host-keys.service") and not os.path.lexists(wants):
+        os.symlink("../regenerate-ssh-host-keys.service", wants)
+
+
+def build_kernel(root, kver, root_uuid):
+    image = f"/boot/vmlinux.kpart-initrd-{kver}"
+    for old in glob.glob(f"{root}{image}*"):
+        os.unlink(old)
+    log = chroot(root, f"CUSTOM_ROOT_PARAMETER=root=UUID={root_uuid}", "NO_FLASH=yes", "vtbuild", kver)
+    # vtbuild exits with 0 on most of its errors, so its result is checked here
+    if not os.path.exists(root + image):
+        raise InstallError("La préparation du kernel a échoué :\n" + log[-1500:])
+    info = chroot(root, "futility", "vbutil_kernel", "--verify", image, "--verbose")
+    if f"root=UUID={root_uuid}" not in info:
+        raise InstallError("Le kernel préparé ne vise pas le bon disque.")
+    if os.path.getsize(root + image) > KERNEL_SIZE * SECTOR:
+        raise InstallError("Le kernel est trop gros pour sa partition.")
+    return root + image
+
+
+def flash(image, device):
+    run("dd", f"if={image}", f"of={device}", "bs=1M", "conv=fsync")
+    run("blockdev", "--flushbufs", device)
+    run("cmp", "-n", str(os.path.getsize(image)), image, device)
+
+
+def install(c, source, allow_loop=False, dry_run=False):
+    disk = next((d for d in list_disks(source, allow_loop) if d["path"] == c.get("disk")), None)
+    if not disk:
+        raise InstallError(f"{c.get('disk')} n'est pas un disque utilisable.")
+    check_config(c, source)
+    main, spare = kernels(source)
+    need = used_bytes(source) + (ROOT_START * SECTOR) + 4 * 1024**3
+    if disk["size"] < need:
+        raise InstallError(f"Disque trop petit : il faut au moins {need / 1e9:.0f} Go.")
+    foreign = [m for m in disk["mounts"] if not re.match(r"/(run/)?media/", m)]
+    if foreign:
+        raise InstallError(f"Ce disque est en cours d'utilisation : {', '.join(foreign)}")
+    path = disk["path"]
+    if dry_run:
+        print(json.dumps({"disk": disk, "kernel": main, "spare": spare, "needed": need}, indent=2))
+        return
+
+    mounts = []
+    root = tempfile.mkdtemp(prefix="permux-")
+
+    def mount(*args):
+        run("mount", *args)
+        mounts.append(args[-1])
+
+    try:
+        for m in disk["mounts"]:
+            run("umount", m)
+        release(path, disk["volumes"])
+        # Nothing has been modified before this line
+        step(1, "Préparation du disque")
+        partition(path)
+        step(3, "Formatage")
+        run("mkfs.ext4", "-q", "-F", "-m", "0", part(path, 3))
+        run("mkfs.btrfs", "-q", "-f", "-m", "dup", part(path, 4))
+        # No file system label: vtbuild then finds the root by UUID, so two installed disks can never be mixed up
+        boot_uuid, root_uuid = (run("blkid", "-p", "-s", "UUID", "-o", "value", part(path, n)).strip() for n in (3, 4))
+        mount("-o", MOUNT_OPTIONS, part(path, 4), root)
+        os.mkdir(f"{root}/boot")
+        mount(part(path, 3), f"{root}/boot")
+
+        copy(source, root, 4, 72, "Copie du système", EXCLUDES + ["/boot/*"])
+        copy(f"{source.rstrip('/')}/boot", f"{root}/boot", 72, 74, "Copie des kernels",
+             ["/lost+found", "/vmlinux.kpart-*", "/hash-*"])
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(f"{root}/etc/velvettools/testing")
+        os.makedirs(f"{root}/swap", exist_ok=True)
+        run("btrfs", "filesystem", "mkswapfile", "--size", "2g", f"{root}/swap/file.0")
+
+        mount("--bind", "/dev", f"{root}/dev")
+        mount("-t", "proc", "proc", f"{root}/proc")
+        mount("-t", "sysfs", "sys", f"{root}/sys")
+        mount("-t", "tmpfs", "tmpfs", f"{root}/tmp")
+        step(75, f"Bureau : {DESKTOPS[c['desktop']]}")
+        keep_one_desktop(root, c["desktop"])
+        step(83, "Création de ton compte et réglages")
+        configure(root, c, boot_uuid, root_uuid)
+        if disk["internal"]:
+            allow_suspend(root)
+
+        step(86, "Préparation du kernel")
+        images = [build_kernel(root, main, root_uuid)]
+        step(91, "Préparation du kernel de secours")
+        images.append(build_kernel(root, spare, root_uuid) if spare != main else images[0])
+
+        step(95, "Écriture des kernels")
+        for n, image in enumerate(images, 1):
+            flash(image, part(path, n))
+        for f in glob.glob(f"{root}/boot/hash-*"):
+            os.unlink(f)
+        step(97, "Vérification")
+        while mounts:
+            unmount(mounts[-1])
+            mounts.pop()
+        # A service that started in the meantime may have its own copy of the mounts, which keeps the disk busy: this ends it too
+        os.rmdir(root)
+        when_free("btrfs", "check", "--readonly", part(path, 4))
+        when_free("e2fsck", "-fn", part(path, 3))
+        run("cgpt", "add", "-i", "2", "-S", "1", "-T", "0", "-P", "5", path)
+        run("cgpt", "add", "-i", "1", "-S", "1", "-T", "2", "-P", "10", path)
+        run("sync")
+        step(100, "Installation terminée")
+    finally:
+        for m in reversed(mounts):
+            subprocess.run(["umount", "-l", m], stderr=subprocess.DEVNULL)
+        with contextlib.suppress(OSError):
+            os.rmdir(root)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Permux installer")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--config", help="JSON file, or - for stdin")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--source", default="/", help="system to copy (default: the running one)")
+    p.add_argument("--allow-loop", action="store_true", help="accept loop devices, for tests")
+    a = p.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        if a.list:
+            print(json.dumps(list_disks(a.source, a.allow_loop)))
+            return
+        if not a.config:
+            p.error("--list or --config is required")
+        if os.geteuid():
+            raise InstallError("Il faut être root.")
+        missing = [t for t in ("cgpt", "sgdisk", "rsync", "mkfs.btrfs", "mkfs.ext4", "wipefs", "partprobe") if not shutil.which(t)]
+        if missing:
+            raise InstallError(f"Outils manquants : {', '.join(missing)}")
+        with (sys.stdin if a.config == "-" else open(a.config, encoding="utf-8")) as f:
+            config = json.load(f)
+        install(config, a.source, a.allow_loop, a.dry_run)
+    except (InstallError, OSError, ValueError) as e:
+        print(f"!! {e}", flush=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

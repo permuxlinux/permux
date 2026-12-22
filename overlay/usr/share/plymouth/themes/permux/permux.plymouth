@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Permux
+Description=A triangle in 3D that takes shape and turns
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/permux
+ScriptFile=/usr/share/plymouth/themes/permux/permux.script

@@ -1,0 +1,17 @@
+# Private settings and local work: never commit these.
+/tools/config.env
+/downloads/
+/images/
+/release/
+/repo/
+/refs/
+/utils/
+
+# Build and editor leftovers
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.swp
+.DS_Store
+Thumbs.db

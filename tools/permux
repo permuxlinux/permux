@@ -1,0 +1,80 @@
+#!/bin/bash
+# Single entry point for building, testing and deploying Permux. Run it on Linux or in WSL.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd); s=$here/scripts
+[ ! -f "$here/tools/config.env" ] || . "$here/tools/config.env"
+owner=${SUDO_USER:-$(id -un)}
+export WORK=${WORK:-$(getent passwd "$owner" | cut -d: -f6)/cm1406}
+export BUILD_DIR=${BUILD_DIR:-$WORK/build-permux} CB=${CB:-} APT_URL=${APT_URL:-https://apt.permux.qd.je}
+
+usage() {
+  cat <<EOF
+tools/permux <command>
+
+  check                 syntax of every script; fast, run it after each edit
+  status                what is built, what is running, is the Chromebook reachable
+  setup                 packages this PC needs (root)
+  fetch                 kernel source + patches (first time, resets linux-next)
+  release               kernel (when it changed) + packages + repo/, ready to send; versions go up by themselves
+  upload                send repo/ to the web server: everyone gets it with apt upgrade     (tools/upload_finish.sh)
+
+  kernel                build the kernel only       JOBS=n
+  packages              .deb files and repo/ only   KERNEL=no leaves the kernel alone
+  test-repo [online]    install repo/, or the published repository, in a throwaway Debian (root)
+  image                 installation image from repo/, checked, installer tested (root)   REBASE=yes
+  release-files         release/: the image and the kernel, to publish by hand (root)
+  test-installer        install the image onto fake disks, by command and through the window (root)
+  test-boot <disk> <password> <dir>   start an installed disk kept by test-installer (KEEP=file) in a virtual machine, with pictures (root)
+  test-splash <dir>     the real Plymouth with our logo on a virtual screen (root)
+  device <script>       run a local script as root on the Chromebook
+  send [kernel]         install the newest packages of repo/ on the Chromebook, with the kernel on trial for ONE start
+
+WORK=$WORK  BUILD_DIR=$BUILD_DIR  CB=$CB
+EOF
+}
+root() { [ "$(id -u)" = 0 ] || { echo "needs root: from Windows use tools/permux.ps1, on Linux use sudo"; exit 1; }; }
+user() { [ "$(id -u)" != 0 ] || { echo "run this one without root (files in $WORK would end up owned by root)"; exit 1; }; }
+
+cmd=${1:-help}; [ $# = 0 ] || shift
+case $cmd in
+  check)
+    bad=0
+    while IFS= read -r f; do
+      case $(head -1 "$f") in
+        '#!'*python3*) python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" || { echo "BAD $f"; bad=1; } ;;
+        '#!'*sh*) bash -n "$f" || { echo "BAD $f"; bad=1; } ;;
+      esac
+      ! grep -q $'\r' "$f" || { echo "CRLF $f"; bad=1; }
+    done < <(find "$here"/{scripts,installer,tools,overlay,packaging} -type f ! -name '*.ps1' ! -path '*/remote/*' ! -path '*/__pycache__/*' ! -path '*/firmware/*' ! -name '*.png')
+    [ $bad = 0 ] && echo "all scripts parse"; exit $bad ;;
+  status)
+    echo "kernel    $(cat "$BUILD_DIR/include/config/kernel.release" 2>/dev/null || echo 'not built') $(stat -c '%y' "$BUILD_DIR/arch/arm64/boot/Image" 2>/dev/null | cut -c1-16)"
+    echo "image     $(stat -c '%y %s bytes' "$WORK/cm1406-permux.img" 2>/dev/null || echo 'not built')"
+    echo "repo      $(find "$here/repo/pool" -name '*.deb' 2>/dev/null | wc -l) packages"
+    pgrep -af 'make-image|build-mainline|build-packages|test-install' | grep -v pgrep | sed 's/^/running   /' || true
+    [ -n "$CB" ] && timeout 3 bash -c "exec 3<>/dev/tcp/$CB/22" 2>/dev/null && echo "device    $CB reachable" || echo "device    not configured or unreachable" ;;
+  setup)
+    root; apt-get update
+    apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev gcc-aarch64-linux-gnu git curl python3 rsync cpio kmod \
+      device-tree-compiler u-boot-tools vboot-kernel-utils cgpt gdisk parted btrfs-progs dosfstools qemu-user-static binfmt-support debootstrap \
+      debian-archive-keyring dpkg-dev zstd xz-utils qemu-system-arm rustc rust-src rustfmt bindgen libclang-dev clang llvm ;;
+  fetch) user; bash "$s/fetch-mainline.sh"; bash "$s/patch-mainline.sh" ;;
+  kernel) user; bash "$s/build-mainline.sh" "$@" ;;
+  packages) user; bash "$s/build-packages.sh" ;;
+  release)
+    user
+    if [ "$(cat "$BUILD_DIR/permux-inputs" 2>/dev/null)" != "$(bash "$s/kernel-inputs.sh")" ]; then echo "##### kernel"; bash "$s/build-mainline.sh"; fi
+    echo "##### packages"; bash "$s/build-packages.sh"
+    echo "Try it on the Chromebook first (tools/permux send kernel), then: tools/permux upload" ;;
+  upload) user; bash "$here/tools/upload_finish.sh" "$@" ;;
+  test-repo) root; bash "$s/test-repo.sh" "$@" ;;
+  image) root; bash "$s/make-image.sh" ;;
+  release-files) root; bash "$s/make-release.sh" ;;
+  test-installer) root; bash "$here/installer/test-install.sh"; bash "$here/installer/test-gui.sh" "$@" ;;
+  test-boot) root; python3 "$s/test-boot.py" "$@" ;;
+  test-splash) root; bash "$s/test-splash.sh" "$@" ;;
+  device) [ -f "${1:-}" ] || { echo "which script?"; exit 1; }; bash "$s/cb.sh" "$@" ;;
+  send) user; bash "$s/send-packages.sh"; bash "$s/cb.sh" "$s/remote/install-packages.sh" "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

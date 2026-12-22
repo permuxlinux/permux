@@ -1,0 +1,16 @@
+#!/bin/sh
+# Once for each user and desktop: defaults that depend on the machine. The settings of the desktop can change them.
+done=${XDG_CONFIG_HOME:-$HOME/.config}/permux-first-login
+case $XDG_CURRENT_DESKTOP in *XFCE*) done=$done-xfce ;; esac
+[ -e "$done" ] && exit 0
+case $XDG_CURRENT_DESKTOP in
+  *XFCE*)
+    # Closing the lid only locks the screen, and the power button does nothing: suspend where that is allowed, and ask what to do
+    power() { xfconf-query -c xfce4-power-manager -p "/xfce4-power-manager/$1" -n -t uint -s "$2"; }
+    power power-button-action 3 || exit 0
+    if [ "$(systemctl is-enabled suspend.target)" != masked ]; then power lid-action-on-ac 1; power lid-action-on-battery 1; fi ;;
+  *)
+    # KDE picks a fractional scale for this panel, which is blurry and slower: start at 100 %
+    [ -n "$WAYLAND_DISPLAY" ] && kscreen-doctor output.eDP-1.scale.1 || exit 0 ;;
+esac
+mkdir -p "${done%/*}" && touch "$done"

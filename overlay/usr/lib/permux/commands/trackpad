@@ -1,0 +1,65 @@
+#!/bin/bash
+# Trackpad: settings, test, restart
+#
+#   permux trackpad                     current settings
+#   permux trackpad tap on|off          tap to click
+#   permux trackpad natural on|off      content follows the fingers when scrolling
+#   permux trackpad typing on|off       ignore the trackpad while typing
+#   permux trackpad drag on|off         tap, then drag
+#   permux trackpad speed <-1 to 1>     pointer speed, 0 is the default
+#   permux trackpad test                show what the trackpad sends (Ctrl+C to stop)
+#   permux trackpad restart             restart its driver, when it stops answering
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+
+device() { # event number and name of the trackpad
+  local d
+  for d in /sys/class/input/event*; do
+    if udevadm info -q property -p "${d#/sys}" 2>/dev/null | grep -qx ID_INPUT_TOUCHPAD=1; then echo "${d##*/} $(get "$d/device/name")"; return; fi
+  done
+  die "No trackpad found. Try: permux trackpad restart"
+}
+kwin() { in_session busctl --user "$1" org.kde.KWin "/org/kde/KWin/InputDevice/$event" org.kde.KWin.InputDevice "${@:2}" 2>/dev/null; }
+# XFCE keeps the libinput properties in its own settings, and applies them by itself
+xfce() { in_session env DISPLAY=:0 xfconf-query -c pointers -p "/${name//[^A-Za-z0-9.-]/_}/Properties/libinput_$1" "${@:2}" 2>/dev/null; }
+
+setting() { # KWin name, XFCE name -> value
+  local v
+  if v=$(kwin get-property "$1"); then v=${v#* }; case $v in true) echo on ;; false) echo off ;; *) echo "$v" ;; esac
+  elif v=$(xfce "$2"); then case $v in 1) echo on ;; 0) echo off ;; *) echo "$v" ;; esac
+  else echo "default"; fi
+}
+switch() { # KWin name, XFCE name, on|off
+  case ${3:-} in on) k=true x=1 ;; off) k=false x=0 ;; *) die "on or off?" ;; esac
+  kwin set-property "$1" b $k || xfce "$2" --create -t int -s $x || die "Neither KDE nor XFCE is running."
+}
+
+action=${1:-show}
+case $action in help|-h|--help) help; exit ;; esac
+if [ "$action" != restart ]; then read -r event name <<< "$(device)"; [ -n "$name" ] || exit 1; fi
+case $action in
+  show)
+    echo "$name"
+    printf '  %-9s %s\n' tap "$(setting tapToClick Tapping_Enabled)" natural "$(setting naturalScroll Natural_Scrolling_Enabled)" \
+      typing "$(setting disableWhileTyping Disable_While_Typing_Enabled)" drag "$(setting tapAndDrag Tapping_Drag_Enabled)" \
+      speed "$(setting pointerAcceleration Accel_Speed)" ;;
+  tap) switch tapToClick Tapping_Enabled "${2:-}" ;;
+  natural) switch naturalScroll Natural_Scrolling_Enabled "${2:-}" ;;
+  typing) switch disableWhileTyping Disable_While_Typing_Enabled "${2:-}" ;;
+  drag) switch tapAndDrag Tapping_Drag_Enabled "${2:-}" ;;
+  speed)
+    awk -v v="${2:-}" 'BEGIN{exit !(v ~ /^-?[0-9]*\.?[0-9]+$/ && v >= -1 && v <= 1)}' || die "The speed goes from -1 (slow) to 1 (fast)."
+    kwin set-property pointerAcceleration d "$2" || xfce Accel_Speed --create -t double -s "$2" || die "Neither KDE nor XFCE is running." ;;
+  test) as_root "$@"; exec libinput debug-events --device "/dev/input/$event" ;;
+  restart)
+    as_root "$@"
+    drv=/sys/bus/i2c/drivers/i2c_hid_of
+    for d in /sys/bus/i2c/devices/*; do
+      n=$(get "$d/name"); case $n in hid-over-i2c|*touchpad*|ekth*) ;; *) continue ;; esac
+      # Boards describe several trackpads, only one is there
+      i=${d##*/}; [ ! -e "$drv/$i" ] || echo "$i" > $drv/unbind; sleep 0.5
+      echo "$i" > $drv/bind 2>/dev/null || true
+    done
+    sleep 1; read -r event name <<< "$(device)"; echo "$name is back." ;;
+  *) help >&2; exit 2 ;;
+esac

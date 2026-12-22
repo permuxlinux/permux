@@ -1,0 +1,16 @@
+# Defaults of KDE for this Chromebook; the settings of each user come first.
+# The light of the keyboard uses 2.3 W at 100 %, more than everything else with the screen off
+[AC][Keyboard]
+UseProfileSpecificKeyboardBrightness=true
+KeyboardBrightness=40
+
+[Battery][Keyboard]
+UseProfileSpecificKeyboardBrightness=true
+KeyboardBrightness=20
+
+[LowBattery][Keyboard]
+UseProfileSpecificKeyboardBrightness=true
+KeyboardBrightness=0
+
+[LowBattery][Performance]
+PowerProfile=power-saver

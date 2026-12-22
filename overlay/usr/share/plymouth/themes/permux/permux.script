@@ -1,0 +1,51 @@
+# Three points become a triangle, which turns above a black floor while the name appears.
+# The pictures come from branding/generate-logo.py; the numbers here are the same as there.
+INTRO = 24;
+LOOP = 55;
+LETTERS = 6;
+NAME_WIDTH = 343;
+left[0] = 0;
+left[1] = 57;
+left[2] = 114;
+left[3] = 155;
+left[4] = 236;
+left[5] = 289;
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+# The time spent on drawing comes on top: this gives about 25 pictures a second
+Plymouth.SetRefreshRate(28);
+
+top = Math.Int(Window.GetHeight() * 0.42) - 166;
+triangle = Sprite();
+triangle.SetPosition(Math.Int((Window.GetWidth() - 356) / 2), top, 1);
+
+name_top = top + 440 + 22;
+name_left = Math.Int((Window.GetWidth() - NAME_WIDTH) / 2);
+for (i = 0; i < LETTERS; i++) {
+  letters[i] = Sprite(Image("l" + i + ".png"));
+  letters[i].SetOpacity(0);
+  letters[i].SetPosition(name_left + left[i], name_top, 1);
+}
+
+time = 0;
+pictures = [];
+fun refresh() {
+  n = time;
+  if (n >= INTRO) n = INTRO + (time - INTRO) % LOOP;
+  # Read when it is needed for the first time: reading them all would delay the first one
+  if (!pictures[n]) pictures[n] = Image("t" + n + ".png");
+  triangle.SetImage(pictures[n]);
+
+  for (i = 0; i < LETTERS; i++) {
+    x = (time - 17 - i * 2) / 9;
+    if (x > 0 && x < 1.1) {
+      if (x > 1) x = 1;
+      shown = 1 - (1 - x) * (1 - x) * (1 - x);
+      letters[i].SetOpacity(shown);
+      letters[i].SetY(name_top + 14 * (1 - shown));
+    }
+  }
+  time++;
+}
+Plymouth.SetRefreshFunction(refresh);

@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/* Power tuning, from ChromeOS's own tree for this board where it says so. */
+
+/* Relative speed of the small cores, as in ChromeOS: with the value of mt8189.dtsi (282) work moves to the big ones too early */
+&cpu0 { capacity-dmips-mhz = <358>; };
+&cpu1 { capacity-dmips-mhz = <358>; };
+&cpu2 { capacity-dmips-mhz = <358>; };
+&cpu3 { capacity-dmips-mhz = <358>; };
+&cpu4 { capacity-dmips-mhz = <358>; };
+&cpu5 { capacity-dmips-mhz = <358>; };
+
+/* Above one second the kernel groups these 18 timers into a single wake-up */
+/ {
+	thermal-zones {
+		cpu-big0-thermal { polling-delay = <2000>; };
+		cpu-big1-thermal { polling-delay = <2000>; };
+		cpu-big2-thermal { polling-delay = <2000>; };
+		cpu-big3-thermal { polling-delay = <2000>; };
+		cpu-little0-thermal { polling-delay = <2000>; };
+		cpu-little1-thermal { polling-delay = <2000>; };
+		cpu-little2-thermal { polling-delay = <2000>; };
+		cpu-little3-thermal { polling-delay = <2000>; };
+		cpu-little4-thermal { polling-delay = <2000>; };
+		cpu-little5-thermal { polling-delay = <2000>; };
+		cpu-little6-thermal { polling-delay = <2000>; };
+		cpu-little7-thermal { polling-delay = <2000>; };
+		soc0-thermal { polling-delay = <2000>; };
+		soc1-thermal { polling-delay = <2000>; };
+		soc2-thermal { polling-delay = <2000>; };
+		apu-thermal { polling-delay = <2000>; };
+		gpu0-thermal { polling-delay = <2000>; };
+		gpu1-thermal { polling-delay = <2000>; };
+	};
+};

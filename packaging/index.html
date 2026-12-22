@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Permux - dépôt APT</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1rem}pre{background:#eee;color:#111;padding:1rem;overflow:auto}</style>
+<h1>Permux</h1>
+<p>Paquets Debian 13 (arm64) pour les Chromebooks ASUS CM14 à puce MT8189. Un système installé avec l'image Permux les a déjà.</p>
+<pre>sudo curl -fsSo /usr/share/keyrings/permux-archive-keyring.asc @URL@/permux-archive-keyring.asc
+sudo tee /etc/apt/sources.list.d/permux.sources &lt;&lt;'EOF'
+Types: deb
+URIs: @URL@
+Suites: @SUITE@
+Components: main
+Architectures: arm64
+Signed-By: /usr/share/keyrings/permux-archive-keyring.asc
+EOF
+sudo apt update
+sudo apt install permux</pre>
+<p>Le dépôt est signé par la clé <code>@KEY@</code>, CRYPTDEV &lt;me@eletrix.fr&gt;.</p>
+<p><a href="https://github.com/permuxlinux">Code source</a></p>
+</html>

@@ -1,0 +1,35 @@
+#!/bin/bash
+# Updates: Debian, the applications and the Permux kernel
+#
+#   permux update          install every update
+#   permux update check    only show what is available
+#
+# The desktop also looks for updates when a session opens, then every 2 hours, and offers them in a notification.
+# A new kernel is tried at the next start, and the current one comes back by itself if it does not work: see permux kernel help
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+# Without anybody to look at the list, nothing may be removed
+quiet=(apt-get -q -y -o DPkg::Lock::Timeout=600 --with-new-pkgs upgrade)
+
+case ${1:-install} in
+  help|-h|--help) help ;;
+  check) as_root "$@"; apt-get -qq update; "$0" list | awk -F'\t' '{printf "%-45s %s\n", $1, ($2 == "-" ? "new" : $2 " -> ") ($2 == "-" ? " " : "") $3}' ;;
+  # What the last check found: name, installed version (- for a new package), new version. No root and no network
+  list) "${quiet[@]}" -s -o Debug::NoLocking=1 2>/dev/null | awk '/^Inst /{old = "-"; v = $3; if (v ~ /^\[/) {old = substr(v, 2, length(v) - 2); v = $4}
+    sub(/^\(/, "", v); print $2 "\t" old "\t" v}' ;;
+  install)
+    as_root "$@"
+    apt-get update; apt-get full-upgrade
+    k=$(get /var/lib/permux/kernel-trial)
+    [ -z "$k" ] || echo "Restart to try the new kernel, ${k%% *}. It is kept after a minute in your session."
+    [ ! -f /var/lib/permux/opengl-trial ] || echo "Restart to try the new OpenGL driver. It is kept after a minute in your session." ;;
+  # permux-update-check.service and permux-update.service, for the notification and its window
+  refresh) apt-get -qq -o DPkg::Lock::Timeout=60 update ;;
+  background)
+    [ "$(id -u)" = 0 ] || die "systemctl start permux-update.service"
+    mkdir -p /run/permux; : > /run/permux/update.progress
+    export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none NEEDRESTART_MODE=l
+    "${quiet[@]}" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o APT::Status-Fd=3 \
+      3> /run/permux/update.progress > /run/permux/update.log 2>&1 ;;
+  *) help >&2; exit 2 ;;
+esac

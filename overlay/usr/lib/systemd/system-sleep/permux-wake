@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+"""Run by systemd before each sleep: only the lid, the keyboard and the power button may wake the Chromebook up.
+
+By default the touchpad and the charger do it too. In a bag that would leave it on, with an empty battery a few hours later.
+"""
+import fcntl
+import glob
+import struct
+import sys
+
+WAKE_MASK, SET, HOST_EVENTS = 0x69, 1, 0
+LID_OPEN, POWER_BUTTON = 2, 3       # the keys of the keyboard are in another mask, which already has them
+
+
+def main():
+    for path in glob.glob("/sys/bus/i2c/drivers/i2c_hid*/*/power/wakeup"):
+        with open(path, "w") as f:
+            f.write("disabled")
+    # The embedded controller forgets this when it restarts
+    data = struct.pack("<BBxxI", SET, HOST_EVENTS, 1 << LID_OPEN - 1 | 1 << POWER_BUTTON - 1)
+    with open("/dev/cros_ec", "r+b", buffering=0) as f:
+        fcntl.ioctl(f, 0xC014EC00, bytearray(struct.pack("<5I", 0, WAKE_MASK, len(data), 0, 0xFF) + data), True)
+
+
+if sys.argv[1:2] == ["pre"]:
+    main()

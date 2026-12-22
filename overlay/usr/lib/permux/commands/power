@@ -1,0 +1,68 @@
+#!/bin/bash
+# Power profile: longer battery life, or more speed
+#
+#   permux power                current profile and limits
+#   permux power saver          lasts longer, slower. The same as "Power Save" in the battery menu of KDE
+#   permux power balanced       full speed when needed. The default
+#   permux power performance    for games: the graphics stay fast, until the next start or the next change
+#
+# The limits were measured on the battery, see docs/power.md: above 1.6 GHz (small cores), 1.75 GHz (big cores) and 700 MHz
+# (GPU), each extra bit of speed costs much more energy. Below 526 MHz the GPU saves almost nothing: its voltage hardly goes
+# down any more.
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+small=/sys/devices/system/cpu/cpufreq/policy0 big=/sys/devices/system/cpu/cpufreq/policy6 gpu=/sys/class/devfreq/13000000.gpu
+state=/run/permux/power
+bus=org.freedesktop.UPower.PowerProfiles path=/org/freedesktop/UPower/PowerProfiles
+
+# Empty without power-profiles-daemon, which TLP replaces: the choice then only lives in $state
+daemon() { busctl --system get-property $bus $path $bus ActiveProfile 2>/dev/null | cut -d'"' -f2 || true; }
+current() {
+  local d s; d=$(daemon); s=$(get $state)
+  case $d in power-saver) echo saver ;; '') echo "${s:-balanced}" ;; *) if [ "$s" = performance ]; then echo performance; else echo balanced; fi ;; esac
+}
+limit() { # file, value
+  [ ! -w "$1" ] || echo "$2" > "$1"
+}
+apply() {
+  local small_max=1600000 big_max gpu_min gpu_max wifi=on rt=0
+  read -r big_max < $big/cpuinfo_max_freq
+  read -r gpu_min gpu_max <<< "$(awk '{print $1, $NF}' $gpu/available_frequencies)"
+  case $1 in
+    saver) big_max=1750000 gpu_max=700000000 ;;
+    balanced) gpu_min=526000000 ;;
+    performance) small_max=$(get $small/cpuinfo_max_freq) gpu_min=700000000 wifi=off rt=1024 ;;
+  esac
+  limit $small/scaling_max_freq "$small_max"; limit $big/scaling_max_freq "$big_max"
+  # The scheduler of Linux can place work by energy, but the model that the firmware gives it makes the small cores look
+  # cheaper than they are: the same work then takes up to a third more
+  limit /proc/sys/kernel/sched_energy_aware 0
+  # The minimum may never be above the maximum, whatever the order
+  limit $gpu/min_freq "$(awk '{print $1}' $gpu/available_frequencies)"; limit $gpu/max_freq "$gpu_max"; limit $gpu/min_freq "$gpu_min"
+  limit $gpu/polling_interval 20
+  # Linux runs every real-time task (sound, the compositor) at the full speed of a big core, however small. ChromeOS does not
+  limit /proc/sys/kernel/sched_util_clamp_min_rt_default $rt
+  iw dev wlan0 set power_save $wifi 2>/dev/null || true
+}
+
+case ${1:-show} in
+  help|-h|--help) help ;;
+  show)
+    echo "Profile     $(current)"
+    echo "Processor   up to $(( $(get $big/scaling_max_freq) / 1000 )) MHz (2 big cores), $(( $(get $small/scaling_max_freq) / 1000 )) MHz (6 small ones)"
+    echo "Graphics    $(( $(get $gpu/min_freq) / 1000000 )) to $(( $(get $gpu/max_freq) / 1000000 )) MHz"
+    b=$(battery) && [ "$(get "$b/status")" = Discharging ] && awk -v i="$(get "$b/current_now")" -v v="$(get "$b/voltage_now")" 'BEGIN{printf "Uses        %.1f W\n", (i<0?-i:i)*v/1e12}' || true ;;
+  saver|balanced|performance)
+    as_root "$@"
+    mkdir -p "${state%/*}"; echo "$1" > $state
+    want=balanced; [ "$1" != saver ] || want=power-saver
+    have=$(daemon); [ -z "$have" ] || [ "$have" = "$want" ] || busctl --system set-property $bus $path $bus ActiveProfile s "$want"
+    apply "$1"; echo "Power profile: $1" ;;
+  # permux-power.service: follows the battery menu of the desktop, which only talks to power-profiles-daemon
+  watch)
+    apply "$(current)"
+    gdbus monitor --system --dest $bus --object-path $path | while read -r line; do
+      case $line in *"'ActiveProfile'"*) [ "$(daemon)" != power-saver ] || rm -f $state; apply "$(current)" ;; esac
+    done ;;
+  *) help >&2; exit 2 ;;
+esac

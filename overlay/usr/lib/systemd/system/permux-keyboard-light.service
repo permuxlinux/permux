@@ -1,0 +1,13 @@
+[Unit]
+Description=Turn the light of the keyboard off when nobody uses it
+ConditionPathExists=/sys/class/leds/chromeos::kbd_backlight
+# This one saves the level when the Chromebook is turned off: only once the light is back
+After=keyd.service systemd-backlight@leds:chromeos::kbd_backlight.service
+
+[Service]
+ExecStart=/usr/lib/permux/keyboard-light
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

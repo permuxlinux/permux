@@ -1,0 +1,11 @@
+#!/bin/bash
+# Démarre une seule fois le kernel ChromeOS 6.6 ; le démarrage suivant revient au kernel Panfrost.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "À lancer avec sudo : sudo kernel-secours"; exit 1; }
+kver=6.6.119-skw-150+
+# Sans ce fichier, vtcheck n'installe pas le 6.6 à la place du kernel Panfrost.
+rm -f "/boot/hash-$kver" /etc/velvettools/testing
+vttest "$kver" yes
+sync
+echo
+echo "Prêt. Redémarre puis Ctrl+U : le kernel 6.6 (sans accélération GPU) démarrera une fois."

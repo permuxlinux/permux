@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * ASUS Chromebook CM1406 (ChromeOS board "tarkin"), on top of the quigon bring-up files: both boards share the
+ * skywalker baseboard. The changes below are the differences between ChromeOS's own obiwan and tarkin device trees
+ * (recovery image 16667.66.0). The keymap and the SKU compatibles are filled in per keyboard variant by
+ * scripts/make-tarkin-dtbs.sh.
+ *
+ * Not described yet: the touchscreen.
+ */
+#include "mt8189-quigon.dts"
+#include "mt8189-quigon-display.dtsi"
+#include "mt8189-quigon-input.dtsi"
+#include "mt8189-quigon-usb.dtsi"
+#include "mt8189-quigon-iommu.dtsi"
+#include "mt8189-quigon-thermal.dtsi"
+#include "mt8189-tarkin-power.dtsi"
+
+/ {
+	model = "ASUS Chromebook CM1406 (Google Tarkin)";
+	compatible = "google,tarkin", "mediatek,mt8189";
+};
+
+/* eMMC instead of UFS */
+/delete-node/ &ufshci;
+
+&mt6359_vufs_ldo_reg {
+	regulator-always-on;
+};
+
+&backlight {
+	/delete-property/ post-pwm-on-delay-ms;
+};
+
+&edp_tx {
+	/delete-property/ swing-level;
+};
+
+/* Releases the Bluetooth half of the MT7925 from reset */
+&pio {
+	bt_pins: bt-pins {
+		pins-bt-kill {
+			pinmux = <PINMUX_GPIO145__FUNC_GPIO145>;
+			output-high;
+		};
+	};
+};
+
+&xhci4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&bt_pins>;
+};
+
+/* GPIO 3 is not the touchpad supply here */
+/delete-node/ &pp1800_trackpad;
+/delete-node/ &trackpad_pwr_pins;
+
+&i2c4 {
+	status = "disabled";
+	/delete-node/ touchscreen@24;
+};
+
+/* One of the two touchpads is fitted */
+&i2c7 {
+	/delete-node/ trackpad@15;
+
+	trackpad@15 {
+		compatible = "hid-over-i2c";
+		reg = <0x15>;
+		interrupts-extended = <&pio 125 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&trackpad_pins>;
+		hid-descr-addr = <0x0001>;
+		post-power-on-delay-ms = <10>;
+		vdd-supply = <&pp3300_s3>;
+		wakeup-source;
+		status = "fail-needs-probe";
+	};
+
+	trackpad@2c {
+		compatible = "elan,ekth3000";
+		reg = <0x2c>;
+		interrupts-extended = <&pio 125 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&trackpad_pins>;
+		vcc-supply = <&pp3300_s3>;
+		wakeup-source;
+		status = "fail-needs-probe";
+	};
+};
+
+/delete-node/ &battery;
+
+&i2c_tunnel {
+	battery: sbs-battery@f {
+		compatible = "sbs,sbs-battery";
+		reg = <0xf>;
+		sbs,i2c-retry-count = <2>;
+		sbs,poll-retry-count = <10>;
+	};
+};

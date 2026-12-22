@@ -1,0 +1,8 @@
+[Unit]
+Description=Try the new OpenGL driver of Permux, or go back to the one of Debian
+ConditionPathExists=/var/lib/permux/opengl-trial
+Before=display-manager.service
+
+[Service]
+ExecStartPre=/usr/lib/permux/commands/opengl start
+ExecStart=/usr/lib/permux/commands/opengl check

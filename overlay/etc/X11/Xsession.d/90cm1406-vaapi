@@ -1,0 +1,4 @@
+# Hardware video decoding (H.264, VP9) through VA-API. The driver only knows the decoder of the 7.x kernel.
+if [ -e /usr/local/lib/va/v4l2_request_drv_video.so ] && grep -qsx mtk-vcodec-dec /sys/class/video4linux/*/name; then
+  export LIBVA_DRIVERS_PATH=/usr/local/lib/va LIBVA_DRIVER_NAME=v4l2_request
+fi

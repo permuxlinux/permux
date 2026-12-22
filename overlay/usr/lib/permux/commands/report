@@ -1,0 +1,45 @@
+#!/bin/bash
+# Bug report: writes a file to join when asking for help
+#
+#   permux report            writes ~/permux-report-<date>.txt
+#
+# It holds the state of the computer and the messages of the kernel since the last start. Names, addresses and Wi-Fi
+# networks are masked. Read it before sending it.
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+case ${1:-} in help|-h|--help) help; exit ;; esac
+user=$(desktop_user); user=${user:-root}; out=$(getent passwd "$user" | cut -d: -f6)/permux-report-$(date +%Y%m%d-%H%M).txt
+
+section() { echo; echo "===== $1"; shift; "$@" 2>&1 || true; }
+collect() {
+  section "permux info" permux info
+  section "Kernels" permux kernel
+  section "Kernel options" cat /proc/cmdline
+  section "Packages" sh -c "dpkg-query -W 'permux*' 'linux-image*' 'mesa*' 'libdrm2' 'kwin*' 'xfwm4' brave-browser 2>/dev/null | grep -v '\s$'"
+  section "Failed services" systemctl --failed --no-legend
+  section "Power" sh -c 'permux power; grep . /sys/class/power_supply/*/uevent | grep -v SERIAL'
+  section "Screens" sh -c 'for c in /sys/class/drm/card*-*; do echo "$c $(cat $c/status) $(cat $c/enabled) $(head -1 $c/modes)"; done'
+  section "Sound" sh -c 'aplay -l; cat /proc/asound/cards'
+  section "Trackpad" permux trackpad
+  section "Kernel messages" journalctl -k -b --no-pager -o short-monotonic
+  section "Errors of the services" journalctl -b --no-pager -o short-monotonic -p err -t systemd -t kwin_wayland -t sddm -t lightdm -t NetworkManager -t pipewire -t wireplumber
+}
+[ "$(id -u)" = 0 ] || exec sudo -- "$0"
+mask=$(mktemp); trap 'rm -f "$mask"' EXIT
+cat > "$mask" <<'EOF'
+import re, sys
+user, host, *networks = sys.argv[1:]
+text = sys.stdin.buffer.read().decode("utf-8", "replace")
+text = re.sub(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", "xx:xx:xx:xx:xx:xx", text)
+text = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "x.x.x.x", text)
+names = {user: "USER", host: "HOST", **{n: "WIFI" for n in networks}}
+names = {k: v for k, v in names.items() if len(k) > 1 and k not in ("root", "localhost")}
+if names:
+    text = re.sub("|".join(r"(?<!\w)" + re.escape(n) + r"(?!\w)" for n in sorted(names, key=len, reverse=True)), lambda m: names[m[0]], text)
+sys.stdout.write(text)
+EOF
+mapfile -t networks < <(nmcli -g NAME,TYPE connection 2>/dev/null | sed -n 's/:802-11-wireless$//p')
+collect | python3 "$mask" "$user" "$(hostname)" "${networks[@]}" > "$out"
+chown "$user:" "$out"
+echo "Written: $out"
+echo "Read it before sending it: names, addresses and networks are masked, but check."

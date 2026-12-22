@@ -1,0 +1,42 @@
+#!/bin/bash
+# Summary of this computer: kernel, graphics, screens, battery
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+case ${1:-} in help|-h|--help) help; exit ;; esac
+
+line() { [ -z "$2" ] || printf '  %-10s %s\n' "$1" "$2"; }
+version() { dpkg-query -W -f '${source:Upstream-Version}' "$1" 2>/dev/null || true; }
+
+. /etc/os-release
+echo "Permux $(version permux-tools), based on ${PRETTY_NAME%% (*}"
+line Computer "$(tr -d '\0' < /proc/device-tree/model), MediaTek MT8189"
+kernel=$(uname -r); case $kernel in 6.6.*) kernel="$kernel (fallback)" ;; esac
+trial=$(get /var/lib/permux/kernel-trial); [ -z "$trial" ] || kernel="$kernel, ${trial%% *} on trial"
+line Kernel "$kernel"
+
+case ${XDG_CURRENT_DESKTOP:-} in
+  KDE) line Desktop "KDE Plasma $(version plasma-workspace), ${XDG_SESSION_TYPE:-}" ;;
+  XFCE) line Desktop "XFCE $(version xfce4-session), ${XDG_SESSION_TYPE:-}" ;;
+  *) line Desktop "${XDG_CURRENT_DESKTOP:-}" ;;
+esac
+gl=$(command -v eglinfo > /dev/null && eglinfo -B -p surfaceless 2>/dev/null | awk -F': ' '/OpenGL ES profile renderer/ && !r {r=$2} /OpenGL ES profile version/ && !v {v=$2} END{print r", "v}') || true
+line Graphics "$gl"
+line Video "$(for c in $(in_session env LIBVA_DRIVERS_PATH=/usr/local/lib/va LIBVA_DRIVER_NAME=v4l2_request vainfo --display drm --device /dev/dri/renderD128 2>/dev/null | sed -n 's/.*VAProfile\(H264\|HEVC\|VP8\|VP9\|AV1\).*VAEntrypointVLD.*/\1/p' | sort -u); do printf '%s ' "$c"; done | sed 's/ $//; s/ /, /g; s/H264/H.264/; s/$/ decoded by the hardware/; /^ decoded/d')"
+screens=
+for c in /sys/class/drm/card*-*; do
+  [ "$(get "$c/status")" = connected ] || continue
+  s=${c##*/}; screens="$screens${screens:+, }${s#card*-} $(get "$c/modes")"
+done
+line Screens "$screens"
+
+hot=0; for t in /sys/class/thermal/thermal_zone*; do case $(get "$t/type") in cpu*) v=$(get "$t/temp"); [ "${v:-0}" -le $hot ] || hot=$v ;; esac; done
+line Processor "$(nproc) cores, $((hot / 1000)) °C, load $(cut -d' ' -f1 /proc/loadavg)"
+line Memory "$(free -m | awk '/^Mem/{printf "%.1f of %.1f GB used", $3/1024, $2/1024} /^Swap/ && $3>100 {printf ", %.1f GB swapped", $3/1024}')"
+line Storage "$(df -B1 / | awk 'NR==2{printf "%.0f of %.0f GB used", $3/1e9, $2/1e9}')$([[ $(findmnt -nvo SOURCE /) != /dev/mmcblk* ]] && echo ', external disk')"
+if b=$(battery); then
+  status=$(get "$b/status")
+  watts=$(awk -v i="$(get "$b/current_now")" -v v="$(get "$b/voltage_now")" 'BEGIN{printf "%.1f", (i<0?-i:i)*v/1e12}')
+  line Battery "$(get "$b/capacity") %, ${status,,}$([ "$status" != Discharging ] || echo ", $watts W")$([ ! -s /etc/permux/battery-limit ] || echo ", limited to $(get /etc/permux/battery-limit) %")"
+fi
+line Power "$(/usr/lib/permux/commands/power | awk '/^Profile/{print $2}')"
+line Wi-Fi "$(iw dev wlan0 link 2>/dev/null | awk '/signal/{s=$2} /tx bitrate/{r=$3} END{if (r) printf "%.0f Mbit/s, signal %s dBm", r, s}')"

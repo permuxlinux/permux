@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+"""Turns the light of the keyboard off after 30 seconds without a key or a touch, and on again at the next one, as ChromeOS does.
+
+It uses up to 2.35 W, more than everything else with the screen off. KDE only turns it off when it dims the screen, which never
+happens during a film. "permux battery light" changes the delay.
+"""
+import os
+import re
+import select
+import signal
+import sys
+import time
+
+LIGHT, DELAY = "/sys/class/leds/chromeos::kbd_backlight/brightness", "/etc/permux/keyboard-light"
+STEP = 5        # while the light is on, the inputs are only looked at from time to time: typing costs nothing
+
+
+def get():
+    with open(LIGHT) as f:
+        return int(f.read())
+
+
+def put(level):
+    with open(LIGHT, "w") as f:
+        f.write(str(level))
+
+
+def inputs():
+    """The keyboard, which keyd keeps for itself and gives back under its own name, and the touchpad"""
+    found = []
+    with open("/proc/bus/input/devices") as f:
+        for device in f.read().split("\n\n"):
+            name, event = re.search(r'N: Name="(.*)"', device), re.search(r"H: .*\b(event\d+)", device)
+            if name and event and re.search(r"^cros_ec|^keyd virtual keyboard|[Tt]ouchpad", name[1]):
+                found.append(os.open(f"/dev/input/{event[1]}", os.O_RDONLY | os.O_NONBLOCK))
+    return found
+
+
+def touched(poll, seconds):
+    seen = False
+    for fd, what in poll.poll(seconds * 1000):
+        if what != select.POLLIN:
+            raise OSError("an input went away")
+        try:
+            while os.read(fd, 4096):
+                seen = True
+        except BlockingIOError:
+            pass
+    return seen
+
+
+def follow(poll, delay, state):
+    last = time.monotonic()
+    while True:
+        if get():
+            time.sleep(STEP)
+            if touched(poll, 0):
+                last = time.monotonic()
+            elif time.monotonic() - last >= delay:
+                state["level"] = get()
+                put(0)
+        elif touched(poll, 60):
+            last = time.monotonic()
+            if state["level"] and not get():
+                put(state["level"])
+            state["level"] = 0      # from here, a light that is off was turned off by somebody
+
+
+def main():
+    delay = int(open(DELAY).read()) if os.path.exists(DELAY) else 30
+    if not delay:
+        return
+    state = {"level": 0}
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    try:
+        while True:
+            files, poll = inputs(), select.poll()
+            for fd in files:
+                poll.register(fd, select.POLLIN)
+            try:
+                if files:
+                    follow(poll, delay, state)
+            except OSError:         # keyd or the touchpad has restarted
+                pass
+            for fd in files:
+                os.close(fd)
+            time.sleep(2)
+    finally:
+        if state["level"]:
+            put(state["level"])
+
+
+main()

@@ -1,0 +1,37 @@
+#!/bin/bash
+# OpenGL driver: the one of Permux (OpenGL 4.3, faster), or the one of Debian
+#
+#   permux opengl         which one the programs get
+#   permux opengl on      the one of Permux, from the next start
+#   permux opengl off     the one of Debian
+#
+# A new version is on trial at the next start, and kept once the desktop has been in use for a minute. If the screen stays
+# black, hold the power button and start again: the driver of Debian is back.
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+lib=/usr/lib/permux/gl/lib conf=/etc/ld.so.conf.d/00-permux-opengl.conf state=/var/lib/permux/opengl-trial off=/var/lib/permux/opengl-off
+
+permux_driver() { echo "$lib" > "$conf"; ldconfig; }
+debian_driver() { rm -f "$conf"; ldconfig; }
+seat_in_use() { loginctl list-sessions --no-legend | awk '$4=="seat0" && $6=="user"{f=1} END{exit !f}'; }
+
+case ${1:-status} in
+  help|-h|--help) help ;;
+  status)
+    v=$(ls $lib/libgallium-*.so | sed 's/.*libgallium-//; s/\.so//')
+    if [ ! -f "$conf" ]; then echo "The driver of Debian is in use."; else echo "The driver of Permux is in use (Mesa $v)."; fi
+    [ ! -f "$state" ] || if [ "$(get "$state")" = 0 ]; then echo "Restart to try the one of Permux (Mesa $v)."; else echo "It is on trial until the desktop has been in use for a minute."; fi ;;
+  on) as_root "$@"; rm -f "$off"; echo 0 > "$state"; echo "Restart to use the driver of Permux." ;;
+  off) as_root "$@"; touch "$off"; rm -f "$state"; debian_driver; echo "The programs you start from now on use the driver of Debian. Restart to change all of them." ;;
+  # permux-opengl.service: before the desktop, then once it is there
+  start)
+    as_root "$@"
+    grep -qsa mt8189 /proc/device-tree/compatible || { echo "Another machine: the driver of Debian stays."; exit 0; }
+    if [ "$(get "$state")" = 0 ]; then echo 1 > "$state"; sync; permux_driver
+    else rm -f "$state"; debian_driver; echo "The last start did not last a minute on the desktop: back to the driver of Debian. To try again: permux opengl on"; fi ;;
+  check)
+    as_root "$@"; [ -f "$state" ] && [ -f "$conf" ] || exit 0
+    n=0; while [ $n -lt 6 ]; do sleep 10; if seat_in_use; then n=$((n + 1)); else n=0; fi; done
+    rm -f "$state"; echo "The driver of Permux is kept." ;;
+  *) help >&2; exit 2 ;;
+esac

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Entry point of the Permux tools: "permux kernel" runs /usr/lib/permux/commands/kernel.
+set -euo pipefail
+dir=/usr/lib/permux/commands
+
+usage() {
+  echo "Usage: permux <command>"
+  echo
+  # The second line of each command is its description
+  for f in "$dir"/*; do printf '  %-10s %s\n' "${f##*/}" "$(sed -n '2s/^# *//p' "$f")"; done
+  echo
+  echo "More about one of them: permux <command> help"
+}
+
+cmd=${1:-help}
+[ $# = 0 ] || shift
+case $cmd in
+  help|-h|--help) usage ;;
+  -v|--version) dpkg-query -W -f '${Version}\n' permux-tools ;;
+  */*|*.*) echo "permux: unknown command: $cmd" >&2; exit 2 ;;
+  *) [ -x "$dir/$cmd" ] || { echo "permux: unknown command: $cmd" >&2; usage >&2; exit 2; }
+     exec "$dir/$cmd" "$@" ;;
+esac

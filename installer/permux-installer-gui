@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Graphical front end of permux-install. Collects the settings; the root program does all the work."""
+import json
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+
+from PyQt6.QtCore import QProcess, Qt
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                             QPlainTextEdit, QProgressBar, QRadioButton, QVBoxLayout, QWizard, QWizardPage)
+
+BACKEND = os.environ.get("PERMUX_INSTALL", "/usr/lib/permux/installer/permux-install")
+KEYBOARDS = {"Français (AZERTY)": "fr,us", "Anglais (QWERTY)": "us", "Belge": "be", "Suisse": "ch", "Allemand": "de", "Espagnol": "es"}
+
+
+def describe(d):
+    kind = "Stockage interne" if d["internal"] else ("Disque USB" if d["transport"] == "usb" else "Disque")
+    return f"{' '.join([kind, d['model']]).strip()} - {d['size'] / 1e9:.0f} Go ({d['path']})"
+
+
+class Welcome(QWizardPage):
+    def __init__(self):
+        super().__init__()
+        self.setTitle("Installer Permux")
+        text = QLabel("Cet assistant installe Permux sur ton Chromebook.\n\n"
+                      "• Tout le disque choisi sera effacé.\n"
+                      "• Branche le chargeur avant de commencer.\n"
+                      "• Connecte-toi au Wi-Fi avant, si tu veux que Permux le garde.\n"
+                      "• Internet n'est pas nécessaire pour installer.")
+        text.setWordWrap(True)
+        QVBoxLayout(self).addWidget(text)
+
+
+class Disk(QWizardPage):
+    def __init__(self):
+        super().__init__()
+        self.setTitle("Où installer Permux ?")
+        self.list = QListWidget()
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.list)
+        layout.addWidget(self.note)
+        # Not the current item: Qt gives that role to the first row by itself, before any click
+        self.list.itemSelectionChanged.connect(self.selected)
+
+    def initializePage(self):
+        self.list.clear()
+        self.note.clear()
+        r = subprocess.run([BACKEND, "--list"], capture_output=True, text=True)
+        disks = json.loads(r.stdout) if r.returncode == 0 else []
+        for d in disks:
+            item = QListWidgetItem(describe(d))
+            item.setData(Qt.ItemDataRole.UserRole, d)
+            self.list.addItem(item)
+        if not disks:
+            self.note.setText("Aucun disque utilisable trouvé. Le disque sur lequel Permux tourne en ce moment n'est jamais proposé.")
+
+    def selected(self):
+        d = self.disk()
+        if d:
+            self.note.setText("⚠ ChromeOS est sur ce disque et sera effacé. Prépare d'abord une clé de récupération ChromeOS."
+                              if d["chromeos"] else "Tout le contenu de ce disque sera effacé.")
+        self.completeChanged.emit()
+
+    def disk(self):
+        items = self.list.selectedItems()
+        return items[0].data(Qt.ItemDataRole.UserRole) if items else None
+
+    def isComplete(self):
+        return self.disk() is not None
+
+
+class User(QWizardPage):
+    def __init__(self):
+        super().__init__()
+        self.setTitle("Ton compte")
+        self.fullname, self.user, self.host = QLineEdit(), QLineEdit(), QLineEdit("permux")
+        self.password, self.again = QLineEdit(), QLineEdit()
+        self.error = QLabel()
+        form = QFormLayout(self)
+        for label, w in (("Ton nom", self.fullname), ("Nom d'utilisateur", self.user), ("Nom de l'ordinateur", self.host),
+                         ("Mot de passe", self.password), ("Encore le mot de passe", self.again)):
+            form.addRow(label, w)
+            w.textChanged.connect(self.completeChanged)
+        form.addRow(self.error)
+        for w in (self.password, self.again):
+            w.setEchoMode(QLineEdit.EchoMode.Password)
+        self.fullname.textEdited.connect(lambda t: self.user.setText(
+            re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFD", t.lower()).split(" ")[0])))
+
+    def isComplete(self):
+        problem = ""
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", self.user.text()):
+            problem = "Nom d'utilisateur : lettres minuscules et chiffres, sans espace ni accent."
+        elif re.search(r"[:,]", self.fullname.text()):
+            problem = "Ton nom ne peut pas contenir « : » ni « , »."
+        elif not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", self.host.text()):
+            problem = "Nom de l'ordinateur : lettres minuscules, chiffres et tirets."
+        elif len(self.password.text()) < 4:
+            problem = "Mot de passe : 4 caractères au minimum."
+        elif self.password.text() != self.again.text():
+            problem = "Les deux mots de passe sont différents."
+        self.error.setText(problem)
+        return not problem
+
+
+class Options(QWizardPage):
+    def __init__(self):
+        super().__init__()
+        self.setTitle("Bureau et réglages")
+        self.kde = QRadioButton("KDE Plasma - moderne et complet (recommandé)")
+        self.xfce = QRadioButton("XFCE - simple et léger")
+        self.kde.setChecked(True)
+        self.keyboard, self.timezone = QComboBox(), QComboBox()
+        self.keyboard.addItems(KEYBOARDS)
+        zones = subprocess.run(["timedatectl", "list-timezones"], capture_output=True, text=True).stdout.split()
+        self.timezone.addItems(zones or ["Europe/Paris"])
+        self.timezone.setCurrentText("Europe/Paris")
+        self.ssh = QCheckBox("Autoriser la connexion à distance (SSH)")
+        form = QFormLayout(self)
+        form.addRow("Bureau", self.kde)
+        form.addRow("", self.xfce)
+        form.addRow("", QLabel("Seul le bureau choisi est installé. Pour ajouter l'autre plus tard : permux desktop add"))
+        form.addRow("Clavier", self.keyboard)
+        form.addRow("Fuseau horaire", self.timezone)
+        form.addRow("", self.ssh)
+
+
+class Summary(QWizardPage):
+    def __init__(self):
+        super().__init__()
+        self.setTitle("Dernière vérification")
+        self.setCommitPage(True)
+        self.setButtonText(QWizard.WizardButton.CommitButton, "Effacer et installer")
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.sure = QCheckBox("J'ai compris que ce disque va être entièrement effacé")
+        self.sure.toggled.connect(self.completeChanged)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.text)
+        layout.addWidget(self.sure)
+
+    def initializePage(self):
+        w = self.wizard()
+        self.sure.setChecked(False)
+        self.text.setText(f"Disque : {describe(w.disk.disk())}\n\nUtilisateur : {w.user.user.text()}\n"
+                          f"Bureau : {'KDE Plasma' if w.options.kde.isChecked() else 'XFCE'}\n"
+                          f"Clavier : {w.options.keyboard.currentText()}")
+
+    def isComplete(self):
+        return self.sure.isChecked()
+
+
+class Progress(QWizardPage):
+    def __init__(self):
+        super().__init__()
+        self.setTitle("Installation")
+        self.label, self.bar, self.log = QLabel("Démarrage"), QProgressBar(), QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.hide()
+        layout = QVBoxLayout(self)
+        for w in (self.label, self.bar, self.log):
+            layout.addWidget(w)
+        self.label.setWordWrap(True)
+        self.process, self.done, self.pending = None, False, b""
+
+    def initializePage(self):
+        self.process = QProcess(self)
+        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.process.readyReadStandardOutput.connect(self.read)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(lambda _: self.finished(1))
+        self.process.start("sudo", ["-n", BACKEND, "--config", "-"])
+        self.process.write(json.dumps(self.wizard().config()).encode())
+        self.process.closeWriteChannel()
+
+    def read(self):
+        *lines, self.pending = (self.pending + bytes(self.process.readAllStandardOutput())).split(b"\n")
+        for line in lines:
+            line = line.decode(errors="replace")
+            m = re.match(r"@@ (\d+) (.*)", line)
+            if m:
+                self.bar.setValue(int(m[1]))
+                self.label.setText(m[2])
+            elif line.strip():
+                self.log.appendPlainText(line.removeprefix("!! "))
+
+    def finished(self, code, *_):
+        if self.done:
+            return
+        self.done = True
+        if code == 0:
+            self.bar.setValue(100)
+            key = "Ctrl+D" if self.wizard().disk.disk()["internal"] else "Ctrl+U"
+            self.label.setText("C'est installé !\n\n1. Éteins le Chromebook.\n2. Débranche le disque d'installation.\n"
+                               f"3. Rallume, puis appuie sur {key} à l'écran de ChromeOS.\n\n"
+                               "N'appuie ni sur Espace ni sur Entrée à cet écran : cela quitterait le mode développeur.")
+        else:
+            self.label.setText("L'installation a échoué. " + (
+                "Le disque choisi n'est plus démarrable, les autres n'ont pas été touchés. Tu peux recommencer."
+                if self.bar.value() > 0 else "Rien n'a été modifié."))
+            self.log.show()
+        self.completeChanged.emit()
+
+    def isComplete(self):
+        return self.done
+
+
+class Installer(QWizard):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Installer Permux")
+        self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
+        self.resize(760, 520)
+        for button, text in ((QWizard.WizardButton.NextButton, "Suivant"), (QWizard.WizardButton.BackButton, "Retour"),
+                             (QWizard.WizardButton.CancelButton, "Annuler"), (QWizard.WizardButton.FinishButton, "Terminer")):
+            self.setButtonText(button, text)
+        self.disk, self.user, self.options, self.progress = Disk(), User(), Options(), Progress()
+        for page in (Welcome(), self.disk, self.user, self.options, Summary(), self.progress):
+            self.addPage(page)
+
+    def config(self):
+        u, o = self.user, self.options
+        return {"disk": self.disk.disk()["path"], "user": u.user.text(), "fullname": u.fullname.text().strip(),
+                "password": u.password.text(), "hostname": u.host.text(), "desktop": "kde" if o.kde.isChecked() else "xfce",
+                "keyboard": KEYBOARDS[o.keyboard.currentText()], "timezone": o.timezone.currentText(), "ssh": o.ssh.isChecked()}
+
+    # Also called by the window's close button and by Escape
+    def reject(self):
+        if self.currentPage() is not self.progress or self.progress.done:
+            super().reject()
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = Installer()
+    window.show()
+    sys.exit(app.exec())

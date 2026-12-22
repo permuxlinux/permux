@@ -1,0 +1,54 @@
+#!/bin/bash
+# Desktop: KDE Plasma or XFCE, change to the other one
+#
+#   permux desktop                    installed desktops
+#   permux desktop add kde|xfce       install it, next to the other one (needs Internet)
+#   permux desktop only kde|xfce      keep this one, remove the other
+#
+# The installer leaves the one that was chosen. With both, choose on the login screen.
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+export DEBIAN_FRONTEND=noninteractive
+
+there() { case $1 in kde) [ -e /usr/share/wayland-sessions/plasma.desktop ] ;; xfce) [ -e /usr/share/xsessions/xfce.desktop ] ;; esac; }
+has() { [ "$(dpkg-query -W -f '${db:Status-Status}' "permux-$1" 2>/dev/null)" = installed ]; }
+version() { dpkg-query -W -f '${source:Upstream-Version}' "$1" 2>/dev/null || true; }
+needs() { dpkg-query -W -f '${Depends}, ${Recommends}\n' "permux-$1" | tr -d ' ' | tr ',|' '\n\n' | sed 's/(.*//; s/:.*//; /^$/d' | sort -u; }
+apt() { apt-get -q -y -o DPkg::Lock::Timeout=300 "$@"; }
+login_screen() { # sddm for KDE, lightdm for XFCE alone. Links rather than systemctl: the installer runs this in a chroot
+  local dm=lightdm bin=/usr/sbin/lightdm x11=/etc/sddm.conf.d/permux-x11.conf
+  rm -f $x11
+  if there kde; then
+    dm=sddm bin=/usr/bin/sddm
+    # With KDE alone it runs on KWin, without Xorg (/usr/lib/sddm/sddm.conf.d). XFCE needs Xorg anyway
+    if there xfce; then mkdir -p "${x11%/*}"; printf '[General]\nDisplayServer=x11\n' > $x11; fi
+  fi
+  echo $bin > /etc/X11/default-display-manager
+  ln -sfn /usr/lib/systemd/system/$dm.service /etc/systemd/system/display-manager.service
+}
+
+case ${1:-show} in
+  help|-h|--help) help ;;
+  show)
+    ! there kde || echo "KDE Plasma  $(version plasma-workspace)"
+    ! there xfce || echo "XFCE        $(version xfce4-session)"
+    [ -z "${XDG_CURRENT_DESKTOP:-}" ] || echo "Running     $XDG_CURRENT_DESKTOP, ${XDG_SESSION_TYPE:-}" ;;
+  add)
+    case ${2:-} in kde|xfce) ;; *) help >&2; exit 2 ;; esac
+    as_root "$@"
+    apt update; apt install "permux-$2"
+    login_screen; echo "Done. Choose the desktop on the login screen." ;;
+  only)
+    case ${2:-} in kde) other=xfce ;; xfce) other=kde ;; *) help >&2; exit 2 ;; esac
+    as_root "$@"
+    has "$2" || die "permux-$2 is not installed: permux desktop add $2"
+    if has "$other"; then
+      # Named one by one: autoremove alone keeps whatever another package merely recommends, which is most of a desktop
+      # shellcheck disable=SC2046
+      apt -o DPkg::Options::=--force-unsafe-io purge "permux-$other" $(comm -23 <(needs "$other") <(needs "$2") | while read -r p; do
+        if [ "$(dpkg-query -W -f '${db:Status-Status}' "$p" 2>/dev/null)" = installed ]; then echo "$p"; fi; done)
+      apt -o DPkg::Options::=--force-unsafe-io autoremove --purge
+    fi
+    login_screen; echo "Only $2 is left. The change is visible after the next start." ;;
+  *) help >&2; exit 2 ;;
+esac

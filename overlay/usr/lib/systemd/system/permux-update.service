@@ -1,0 +1,9 @@
+[Unit]
+Description=Install the updates, for the Update button
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/permux/commands/update background
+# dpkg must be able to finish, also when somebody turns the Chromebook off
+TimeoutStopSec=15min
+KillMode=mixed

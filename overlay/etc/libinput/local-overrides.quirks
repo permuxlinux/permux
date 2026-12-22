@@ -1,0 +1,13 @@
+# ASUS CM1406 touchpad: a normal finger reads about 20 of 255, below libinput's default threshold (30)
+[ASUS CM1406 Touchpad]
+MatchUdevType=touchpad
+MatchBus=i2c
+MatchVendor=0x04F3
+MatchProduct=0x31C6
+AttrPressureRange=8:5
+
+# keyd replaces the built-in keyboard: keep ignoring the touchpad while typing
+[keyd virtual keyboard]
+MatchUdevType=keyboard
+MatchName=keyd virtual keyboard
+AttrKeyboardIntegration=internal

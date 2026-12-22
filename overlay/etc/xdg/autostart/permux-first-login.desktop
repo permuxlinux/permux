@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Permux first login
+Exec=/usr/lib/permux/first-login
+OnlyShowIn=KDE;XFCE;
+NoDisplay=true

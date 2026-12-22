@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Tarkin audio, from ChromeOS's mt8189-skywalker-tarkin.dts: one Realtek RT5650 on I2SOUT0/I2SIN0 for the headset and
+ * the speakers (its own class-D stage, no external amplifier), internal mic on DMIC0. The AFE and pin states are the
+ * quigon ones.
+ */
+#include "mt8189-quigon-audio.dtsi"
+
+/delete-node/ &rt5682s;
+/delete-node/ &rt1019p;
+/delete-node/ &audio_spk_en_pins;
+/delete-node/ &sound;
+
+/ {
+	sound: sound {
+		compatible = "mediatek,mt8189-rt5650";
+		model = "mt8189_rt5650";
+		mediatek,platform = <&afe>;
+
+		audio-routing = "Headphone Jack", "HPOL",
+				"Headphone Jack", "HPOR",
+				"IN1P", "Headset Mic",
+				"IN1N", "Headset Mic";
+
+		dai-link-0 {
+			link-name = "I2SOUT0_BE";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&rt5650>;
+			};
+		};
+
+		dai-link-1 {
+			link-name = "I2SIN0_BE";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&rt5650>;
+			};
+		};
+
+		dai-link-2 {
+			link-name = "AP_DMIC_BE";
+
+			codec {
+				sound-dai = <&dmic_codec>;
+			};
+		};
+	};
+};
+
+&i2c2 {
+	rt5650: audio-codec@1a {
+		compatible = "realtek,rt5650";
+		reg = <0x1a>;
+		interrupts-extended = <&pio 4 IRQ_TYPE_EDGE_BOTH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&audio_codec_pins>;
+		cbj-sleeve-gpios = <&pio 30 GPIO_ACTIVE_HIGH>;
+		avdd-supply = <&mt6359_vaud18_ldo_reg>;
+		cpvdd-supply = <&mt6359_vaud18_ldo_reg>;
+		#sound-dai-cells = <0>;
+		realtek,dmic1-data-pin = <2>;
+		realtek,jd-mode = <2>;
+	};
+};
+
+&audio_codec_pins {
+	pins-en-codec-pwr-soc {
+		pinmux = <PINMUX_GPIO30__FUNC_GPIO30>;
+		output-low;
+	};
+};
+
+&aud_gpio_ap_dmic_off {
+	pins-dmic {
+		drive-strength = <8>;
+	};
+};
+
+&aud_gpio_ap_dmic_on {
+	pins-dmic {
+		drive-strength = <8>;
+	};
+};

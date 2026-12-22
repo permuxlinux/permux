@@ -1,0 +1,55 @@
+power: supply: sbs-battery: report the power
+
+UPower takes the energy from this driver, but found no power_now, so it guessed the power from the changes of the energy. That
+one moves in steps: on a CM1406 that used a steady 5.1 W, UPower announced 0, 2.4, 4.8, 11.9 and 97 W within two minutes, and
+KDE a remaining time of 5 hours instead of 15.
+
+diff --git a/drivers/power/supply/sbs-battery.c b/drivers/power/supply/sbs-battery.c
+index 6714313bb..bff00d940 100644
+--- a/drivers/power/supply/sbs-battery.c
++++ b/drivers/power/supply/sbs-battery.c
+@@ -166,6 +166,7 @@ static const enum power_supply_property sbs_properties[] = {
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_CURRENT_AVG,
++	POWER_SUPPLY_PROP_POWER_NOW,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_CAPACITY_ERROR_MARGIN,
+ 	POWER_SUPPLY_PROP_TEMP,
+@@ -795,6 +796,25 @@ static enum sbs_capacity_mode sbs_set_capacity_mode(struct i2c_client *client,
+ 	return original_val & BATTERY_MODE_CAPACITY_MASK;
+ }
+ 
++static int sbs_get_battery_power(struct i2c_client *client,
++	union power_supply_propval *val)
++{
++	s32 voltage, current_now;
++
++	voltage = sbs_read_word_data(client, sbs_data[REG_VOLTAGE].addr);
++	if (voltage < 0)
++		return voltage;
++
++	current_now = sbs_read_word_data(client, sbs_data[REG_CURRENT_NOW].addr);
++	if (current_now < 0)
++		return current_now;
++
++	/* mV * mA = uW. Without a sign, like ACPI: the status has the direction */
++	val->intval = voltage * abs((s32)(s16)current_now);
++
++	return 0;
++}
++
+ static int sbs_get_battery_capacity(struct i2c_client *client,
+ 	int reg_offset, enum power_supply_property psp,
+ 	union power_supply_propval *val)
+@@ -970,6 +990,10 @@ static int sbs_get_property(struct power_supply *psy,
+ 		mutex_unlock(&chip->mode_lock);
+ 		break;
+ 
++	case POWER_SUPPLY_PROP_POWER_NOW:
++		ret = sbs_get_battery_power(client, val);
++		break;
++
+ 	case POWER_SUPPLY_PROP_SERIAL_NUMBER:
+ 		ret = sbs_get_battery_serial_number(client, val);
+ 		break;

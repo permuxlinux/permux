@@ -1,0 +1,2 @@
+# A low start for the light of the keyboard, which uses 2.3 W at 100 %. The level of the last time replaces it if there is one
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="chromeos::kbd_backlight", ATTR{brightness}="20"

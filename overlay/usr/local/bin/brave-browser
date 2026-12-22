@@ -1,0 +1,12 @@
+#!/bin/bash
+# Brave on Panfrost. Wayland: its defaults work, with hardware video decoding (H.264, VP9).
+# X11: only OpenGL ES through EGL works, and it cannot import decoded frames, so video stays on the CPU.
+flags=()
+if [ "$(basename "$(readlink -f /sys/class/drm/renderD128/device/driver)")" = panfrost ]; then
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    flags=(--ozone-platform=wayland)
+  else
+    flags=(--use-gl=angle --use-angle=gles-egl)
+  fi
+fi
+exec /usr/bin/brave-browser-stable "${flags[@]}" "$@"

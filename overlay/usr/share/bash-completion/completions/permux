@@ -1,0 +1,11 @@
+_permux() {
+  local d=/usr/lib/permux/commands
+  if [ "$COMP_CWORD" = 1 ]; then
+    COMPREPLY=($(compgen -W "$(ls $d) help" -- "${COMP_WORDS[1]}"))
+  elif [ "$COMP_CWORD" = 2 ] && [ -f "$d/${COMP_WORDS[1]}" ]; then
+    COMPREPLY=($(compgen -W "$(sed -n "s/^# *permux ${COMP_WORDS[1]} \([a-z|]*\).*/\1/p" "$d/${COMP_WORDS[1]}" | tr '|' ' ') help" -- "${COMP_WORDS[2]}"))
+  elif [ "$COMP_CWORD" = 3 ] && [ "${COMP_WORDS[1]} ${COMP_WORDS[2]}" = "kernel try" ]; then
+    COMPREPLY=($(compgen -W "$(ls /boot | sed -n 's/^Image-//p')" -- "${COMP_WORDS[3]}"))
+  fi
+}
+complete -F _permux permux

@@ -1,0 +1,454 @@
+OpenGL driver of permux-opengl: OpenGL 4.3 for the programs that ask for it, and far fewer flushes (Mali-G57, arch 9)
+
+diff --git a/src/gallium/drivers/panfrost/pan_cmdstream.c b/src/gallium/drivers/panfrost/pan_cmdstream.c
+index 926aa09..e11063e 100644
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -964,10 +964,21 @@ panfrost_emit_vertex_buffers(struct panfrost_batch *batch)
+ 
+       panfrost_batch_read_rsrc(batch, rsrc);
+ 
++      /* The attribute descriptors do not know the base instance. In OpenGL
++       * all the attributes of a buffer have the same divisor. */
++      unsigned offset = vb.buffer_offset;
++      for (unsigned e = 0; ctx->base_instance && e < ctx->vertex->num_elements; ++e) {
++         const struct pipe_vertex_element *el = &ctx->vertex->pipe[e];
++         if (el->vertex_buffer_index == i && el->instance_divisor) {
++            offset += (ctx->base_instance / el->instance_divisor) * el->src_stride;
++            break;
++         }
++      }
++
+       pan_pack(buffers + i, BUFFER, cfg) {
+-         cfg.address = rsrc->plane.base + vb.buffer_offset;
++         cfg.address = rsrc->plane.base + offset;
+ 
+-         cfg.size = prsrc->width0 - vb.buffer_offset;
++         cfg.size = prsrc->width0 > offset ? prsrc->width0 - offset : 0;
+       }
+    }
+ 
+@@ -1179,6 +1190,24 @@ panfrost_upload_image_size_sysval(struct panfrost_batch *batch,
+       uniform->i[dim] = image->resource->array_size;
+ }
+ 
++static void
++panfrost_track_ssbo_access(struct panfrost_batch *batch, mesa_shader_stage st,
++                           unsigned ssbo_id)
++{
++   struct panfrost_context *ctx = batch->ctx;
++   struct pipe_shader_buffer *sb = &ctx->ssbo[st][ssbo_id];
++   struct panfrost_resource *rsrc = pan_resource(sb->buffer);
++
++   if ((ctx->ssbo_writable[st] & BITFIELD_BIT(ssbo_id)) &&
++       ctx->prog[st]->info.writes_global) {
++      panfrost_batch_write_rsrc(batch, rsrc);
++      util_range_add(&rsrc->base, &rsrc->valid_buffer_range, sb->buffer_offset,
++                     sb->buffer_offset + sb->buffer_size);
++   } else {
++      panfrost_batch_read_rsrc(batch, rsrc);
++   }
++}
++
+ static void
+ panfrost_upload_ssbo_sysval(struct panfrost_batch *batch,
+                             mesa_shader_stage st, unsigned ssbo_id,
+@@ -1193,10 +1222,7 @@ panfrost_upload_ssbo_sysval(struct panfrost_batch *batch,
+    struct panfrost_resource *rsrc = pan_resource(sb.buffer);
+    struct panfrost_bo *bo = rsrc->bo;
+ 
+-   panfrost_batch_write_rsrc(batch, rsrc);
+-
+-   util_range_add(&rsrc->base, &rsrc->valid_buffer_range, sb.buffer_offset,
+-                  sb.buffer_size);
++   panfrost_track_ssbo_access(batch, st, ssbo_id);
+ 
+    /* Upload address and size as sysval */
+    uniform->du[0] = bo->ptr.gpu + sb.buffer_offset;
+@@ -1482,10 +1508,8 @@ panfrost_emit_ssbos(struct panfrost_batch *batch, mesa_shader_stage st)
+       struct panfrost_resource *rsrc = pan_resource(sb.buffer);
+       struct panfrost_bo *bo = rsrc->bo;
+ 
+-      panfrost_batch_write_rsrc(batch, rsrc);
++      panfrost_track_ssbo_access(batch, st, ssbo_id);
+ 
+-      util_range_add(&rsrc->base, &rsrc->valid_buffer_range, sb.buffer_offset,
+-                     sb.buffer_size);
+       pan_pack(&bufs[ssbo_id], BUFFER, cfg) {
+          cfg.size = sb.buffer_size;
+          cfg.address = bo->ptr.gpu + sb.buffer_offset;
+@@ -3201,8 +3225,11 @@ panfrost_update_shader_state(struct panfrost_batch *batch,
+          ctx->image_mask[st] ? panfrost_emit_images(batch, st) : 0;
+    }
+ 
+-   if (dirty & PAN_DIRTY_STAGE_SSBO)
++   if (dirty & (PAN_DIRTY_STAGE_SSBO | PAN_DIRTY_STAGE_SHADER))
+       batch->ssbos[st] = panfrost_emit_ssbos(batch, st);
++
++   if (ss->info.writes_global)
++      batch->writes_memory = true;
+ #endif
+ 
+    if ((dirty & ss->dirty_shader) || (dirty_3d & ss->dirty_3d)) {
+@@ -3440,6 +3467,10 @@ panfrost_single_draw_direct(struct panfrost_batch *batch,
+       draw->count + (info->index_size ? abs(draw->index_bias) : 0);
+    ctx->instance_count = info->instance_count;
+    ctx->base_vertex = info->index_size ? draw->index_bias : 0;
++#if PAN_ARCH >= 9
++   if (ctx->base_instance != info->start_instance)
++      ctx->dirty |= PAN_DIRTY_VERTEX;
++#endif
+    ctx->base_instance = info->start_instance;
+    ctx->drawid = drawid_offset;
+ 
+@@ -3830,9 +3861,11 @@ panfrost_launch_grid(struct pipe_context *pipe,
+ {
+    struct panfrost_context *ctx = pan_context(pipe);
+ 
++#if PAN_ARCH != 9
+    /* XXX - shouldn't be necessary with working memory barriers. Affected
+     * test: KHR-GLES31.core.compute_shader.pipeline-post-xfb */
+    panfrost_flush_all_batches(ctx, "Launch grid pre-barrier");
++#endif
+ 
+    struct panfrost_batch *batch = panfrost_get_compute_batch(ctx);
+    if (!batch) {
+@@ -3842,7 +3875,14 @@ panfrost_launch_grid(struct pipe_context *pipe,
+ 
+    panfrost_launch_grid_on_batch(pipe, batch, info);
+ 
++#if PAN_ARCH == 9
++   /* The batches that conflict have been submitted while the resources were
++    * bound. The others stay open: closing them makes the GPU store and load
++    * the whole framebuffer. */
++   panfrost_flush_batch(batch, "Launch grid");
++#else
+    panfrost_flush_all_batches(ctx, "Launch grid post-barrier");
++#endif
+ }
+ 
+ #define AFBC_BLOCK_ALIGN 16
+diff --git a/src/gallium/drivers/panfrost/pan_context.c b/src/gallium/drivers/panfrost/pan_context.c
+index b2eb81a..4cb70b4 100644
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -411,6 +411,10 @@ panfrost_set_shader_buffers(struct pipe_context *pctx,
+ 
+    util_set_shader_buffers_mask(ctx->ssbo[shader], &ctx->ssbo_mask[shader],
+                                 buffers, start, count);
++   ctx->ssbo_writable[shader] &= ~BITFIELD_RANGE(start, count);
++   if (buffers)
++      ctx->ssbo_writable[shader] |=
++         (writable_bitmask << start) & BITFIELD_RANGE(start, count);
+ 
+    ctx->dirty_shader[shader] |= PAN_DIRTY_STAGE_SSBO;
+ }
+@@ -1018,9 +1022,16 @@ panfrost_set_global_binding(struct pipe_context *pctx, unsigned first,
+ static void
+ panfrost_memory_barrier(struct pipe_context *pctx, unsigned flags)
+ {
++   struct panfrost_context *ctx = pan_context(pctx);
++
+    /* TODO: Be smart and only flush the minimum needed, maybe emitting a
+     * cache flush job if that would help */
+-   panfrost_flush_all_batches(pan_context(pctx), "Memory barrier");
++   if (pan_device(pctx->screen)->arch != 9)
++      panfrost_flush_all_batches(ctx, "Memory barrier");
++   /* Compute jobs are submitted at once, and the resources that a batch
++    * renders to are tracked. What remains is what its shaders write. */
++   else
++      panfrost_flush_memory_writers(ctx, "Memory barrier");
+ }
+ 
+ static void
+diff --git a/src/gallium/drivers/panfrost/pan_context.h b/src/gallium/drivers/panfrost/pan_context.h
+index fdb750b..df9a97b 100644
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -195,6 +195,7 @@ struct panfrost_context {
+ 
+    struct pipe_shader_buffer ssbo[MESA_SHADER_STAGES][PIPE_MAX_SHADER_BUFFERS];
+    uint32_t ssbo_mask[MESA_SHADER_STAGES];
++   uint32_t ssbo_writable[MESA_SHADER_STAGES];
+ 
+    struct pipe_image_view images[MESA_SHADER_STAGES][PIPE_MAX_SHADER_IMAGES];
+    uint32_t image_mask[MESA_SHADER_STAGES];
+diff --git a/src/gallium/drivers/panfrost/pan_job.c b/src/gallium/drivers/panfrost/pan_job.c
+index 7a35e96..3898df4 100644
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -823,6 +823,16 @@ panfrost_flush_all_batches(struct panfrost_context *ctx, const char *reason)
+       u_trace_context_process(&ctx->trace_context, false);
+ }
+ 
++void
++panfrost_flush_memory_writers(struct panfrost_context *ctx, const char *reason)
++{
++   unsigned i;
++   foreach_batch(ctx, i) {
++      if (ctx->batches.slots[i].writes_memory)
++         panfrost_flush_batch(&ctx->batches.slots[i], reason);
++   }
++}
++
+ void
+ panfrost_flush_writer(struct panfrost_context *ctx,
+                       struct panfrost_resource *rsrc, const char *reason)
+diff --git a/src/gallium/drivers/panfrost/pan_job.h b/src/gallium/drivers/panfrost/pan_job.h
+index 787a5c2..192cc36 100644
+--- a/src/gallium/drivers/panfrost/pan_job.h
++++ b/src/gallium/drivers/panfrost/pan_job.h
+@@ -193,6 +193,10 @@ struct panfrost_batch {
+    /* Number of compute jobs in the batch. */
+    uint32_t compute_count;
+ 
++   /* A shader of this batch writes to buffers or images, which a memory
++    * barrier has to make visible. */
++   bool writes_memory;
++
+    /* Set when cycle count is required for this batch. */
+    bool need_job_req_cycle_count;
+ 
+@@ -245,6 +249,10 @@ void panfrost_flush_batch(struct panfrost_batch *batch, const char *reason);
+ void panfrost_flush_all_batches(struct panfrost_context *ctx,
+                                 const char *reason);
+ 
++/* Only the batches whose shaders write to buffers or images */
++void panfrost_flush_memory_writers(struct panfrost_context *ctx,
++                                   const char *reason);
++
+ void panfrost_flush_batches_accessing_rsrc(struct panfrost_context *ctx,
+                                            struct panfrost_resource *rsrc,
+                                            const char *reason);
+diff --git a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+index bc3f251..37fda0c 100644
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -800,7 +800,10 @@ panfrost_should_checksum(const struct panfrost_device *dev,
+    unsigned bytes_per_pixel = MAX2(pres->base.nr_samples, 1) *
+                               util_format_get_blocksize(pres->base.format);
+ 
+-   return pres->base.bind & PIPE_BIND_RENDER_TARGET && panfrost_is_2d(pres) &&
++   /* On the Mali-G57, tiles of a single colour kept an older content: in
++    * Blender, half of the images that it adds up were lost there. */
++   return dev->arch != 9 &&
++          pres->base.bind & PIPE_BIND_RENDER_TARGET && panfrost_is_2d(pres) &&
+           bytes_per_pixel <= bytes_per_pixel_max &&
+           !(dev->debug & PAN_DBG_NO_CRC);
+ }
+@@ -1654,11 +1657,13 @@ panfrost_ptr_map(struct pipe_context *pctx, struct pipe_resource *resource,
+        * to flush and split the frame in two.
+        */
+ 
+-      panfrost_flush_writer(ctx, rsrc, "Shadow resource creation");
+-      panfrost_resource_wait(rsrc, ctx, INT64_MAX, false);
+-
+       create_new_bo = true;
+       copy_resource = !(usage & PIPE_MAP_DISCARD_WHOLE_RESOURCE);
++
++      if (copy_resource) {
++         panfrost_flush_writer(ctx, rsrc, "Shadow resource creation");
++         panfrost_resource_wait(rsrc, ctx, INT64_MAX, false);
++      }
+    }
+ 
+    /* Shadowing with separate stencil may require additional accounting.
+diff --git a/src/gallium/drivers/panfrost/pan_screen.c b/src/gallium/drivers/panfrost/pan_screen.c
+index e123749..702ff66 100644
+--- a/src/gallium/drivers/panfrost/pan_screen.c
++++ b/src/gallium/drivers/panfrost/pan_screen.c
+@@ -607,7 +607,8 @@ panfrost_init_shader_caps(struct panfrost_screen *screen)
+       STATIC_ASSERT(PIPE_MAX_SHADER_SAMPLER_VIEWS < 0x10000);
+       caps->max_sampler_views = PIPE_MAX_SHADER_SAMPLER_VIEWS;
+       caps->supported_irs = (1 << PIPE_SHADER_IR_NIR);
+-      caps->max_shader_buffers = allow_side_effects ? 16 : 0;
++      /* Vertex shaders may read them. Half of these are for atomic counters */
++      caps->max_shader_buffers = PIPE_MAX_SHADER_BUFFERS;
+       caps->max_shader_images = allow_side_effects ? PIPE_MAX_SHADER_IMAGES : 0;
+    }
+ }
+@@ -639,6 +640,14 @@ panfrost_init_compute_caps(struct panfrost_screen *screen)
+    caps->max_block_size[1] =
+    caps->max_block_size[2] = dev->arch >= 6 ? 256 : 128;
+ 
++   /* What the hardware reports, whatever the registers of the shader */
++   if (dev->arch >= 9) {
++      caps->max_block_size[0] =
++      caps->max_block_size[1] =
++      caps->max_block_size[2] =
++         pan_compute_max_thread_count(&dev->kmod.dev->props, 64);
++   }
++
+    /* On Bifrost and newer, all GPUs can support at least 256 threads
+     * regardless of register usage, so we report 256.
+     *
+@@ -647,7 +656,9 @@ panfrost_init_compute_caps(struct panfrost_screen *screen)
+     * the GLES3.1 spec minimum is 128, so we report 128 and limit
+     * the register allocation of affected compute kernels.
+     */
+-   caps->max_threads_per_block = dev->arch >= 6 ? 256 : 128;
++   caps->max_threads_per_block = dev->arch >= 9   ? caps->max_block_size[0]
++                                 : dev->arch >= 6 ? 256
++                                                  : 128;
+ 
+    const uint64_t available_ram =
+       os_get_gpu_heap_size(screen->heap_memory_percent, NULL);
+@@ -668,7 +679,8 @@ panfrost_init_compute_caps(struct panfrost_screen *screen)
+    caps->max_clock_frequency = 800; /* MHz -- TODO */
+    caps->max_compute_units = dev->core_count;
+    caps->subgroup_sizes = pan_subgroup_size(dev->arch);
+-   caps->max_variable_threads_per_block = 1024; // TODO
++   caps->max_variable_threads_per_block =
++      dev->arch >= 9 ? caps->max_threads_per_block : 1024; // TODO
+ }
+ 
+ static void
+@@ -780,6 +792,7 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+    caps->glsl_feature_level =
+    caps->glsl_feature_level_compatibility = is_gl3 ? 330 : 140;
+    caps->essl_feature_level = dev->arch >= 6 ? 320 : 310;
++   caps->gl_version_on_request = is_gl3 && dev->arch >= 9 ? 43 : 0;
+ 
+    caps->constant_buffer_offset_alignment = 16;
+ 
+@@ -887,7 +900,7 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
+    caps->multi_draw_indirect = dev->arch >= 10;
+ 
+    caps->start_instance =
+-   caps->draw_parameters = pan_is_bifrost(dev);
++   caps->draw_parameters = dev->arch >= 6;
+ 
+    /* Mali supports GLES and QUADS. Midgard and v6 Bifrost
+     * support more */
+diff --git a/src/gallium/include/frontend/api.h b/src/gallium/include/frontend/api.h
+index d589952..71d1919 100644
+--- a/src/gallium/include/frontend/api.h
++++ b/src/gallium/include/frontend/api.h
+@@ -213,6 +213,7 @@ struct st_config_options
+    bool allow_multisampled_copyteximage;
+    bool vertex_program_default_out;
+    unsigned limit_max_texture_size;
++   unsigned requested_version;
+ 
+    unsigned char config_options_blake3[BLAKE3_KEY_LEN];
+ };
+diff --git a/src/gallium/include/pipe/p_defines.h b/src/gallium/include/pipe/p_defines.h
+index 51aaa66..7e5c956 100644
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1120,6 +1120,7 @@ struct pipe_caps {
+    unsigned glsl_feature_level;
+    unsigned glsl_feature_level_compatibility;
+    unsigned essl_feature_level;
++   unsigned gl_version_on_request;
+    unsigned constant_buffer_offset_alignment;
+    unsigned timer_resolution;
+    unsigned min_map_buffer_alignment;
+diff --git a/src/mesa/main/consts_exts.h b/src/mesa/main/consts_exts.h
+index ab57934..8930cf7 100644
+--- a/src/mesa/main/consts_exts.h
++++ b/src/mesa/main/consts_exts.h
+@@ -516,6 +516,12 @@ struct gl_constants
+    GLuint GLSLVersion;  /**< Desktop GLSL version supported (ex: 120 = 1.20) */
+    GLuint GLSLVersionCompat;  /**< Desktop compat GLSL version supported  */
+ 
++   /** The driver lacks parts of this core version, and has what nearly all the
++    * programs that insist on it use. Only a program that asks for it gets it.
++    */
++   GLuint VersionOnRequest;
++   GLuint VersionRequested;
++
+    /**
+     * Changes default GLSL extension behavior from "error" to "warn".  It's out
+     * of spec, but it can make some apps work that otherwise wouldn't.
+diff --git a/src/mesa/main/shaderapi.c b/src/mesa/main/shaderapi.c
+index 06b6a70..d4354df 100644
+--- a/src/mesa/main/shaderapi.c
++++ b/src/mesa/main/shaderapi.c
+@@ -283,11 +283,12 @@ _mesa_validate_shader_target(const struct gl_context *ctx, GLenum type)
+       return ctx == NULL || ctx->Extensions.ARB_fragment_shader;
+    case GL_VERTEX_SHADER:
+       return ctx == NULL || ctx->Extensions.ARB_vertex_shader;
++   /* An error the program can handle, where the driver would crash */
+    case GL_GEOMETRY_SHADER_ARB:
+-      return ctx == NULL || _mesa_has_geometry_shaders(ctx);
++      return ctx == NULL || (_mesa_has_geometry_shaders(ctx) && ctx->pipe->create_gs_state);
+    case GL_TESS_CONTROL_SHADER:
+    case GL_TESS_EVALUATION_SHADER:
+-      return ctx == NULL || _mesa_has_tessellation(ctx);
++      return ctx == NULL || (_mesa_has_tessellation(ctx) && ctx->pipe->create_tcs_state);
+    case GL_COMPUTE_SHADER:
+       return ctx == NULL || _mesa_has_compute_shaders(ctx);
+    case GL_TASK_SHADER_EXT:
+diff --git a/src/mesa/main/version.c b/src/mesa/main/version.c
+index 2747083..d164d4e 100644
+--- a/src/mesa/main/version.c
++++ b/src/mesa/main/version.c
+@@ -581,8 +581,13 @@ _mesa_get_version(const struct gl_extensions *extensions,
+          consts->GLSLVersion = consts->GLSLVersionCompat;
+       }
+       FALLTHROUGH;
+-   case API_OPENGL_CORE:
+-      return compute_version(extensions, consts, api);
++   case API_OPENGL_CORE: {
++      unsigned version = compute_version(extensions, consts, api);
++      if (api == API_OPENGL_CORE && consts->VersionRequested > version &&
++          consts->VersionRequested <= consts->VersionOnRequest)
++         version = consts->VersionRequested;
++      return version;
++   }
+ #endif
+ #if HAVE_OPENGL_ES_1
+    case API_OPENGLES:
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index c82ee74..0becdd1 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1225,6 +1225,8 @@ void st_init_extensions(struct pipe_screen *screen,
+    consts->GLSLVersion = screen->caps.glsl_feature_level;
+    consts->GLSLVersionCompat =
+       screen->caps.glsl_feature_level_compatibility;
++   consts->VersionOnRequest = screen->caps.gl_version_on_request;
++   consts->VersionRequested = options->requested_version;
+ 
+    const unsigned ESSLVersion =
+       screen->caps.essl_feature_level;
+@@ -1739,8 +1741,12 @@ void st_init_extensions(struct pipe_screen *screen,
+          consts->MaxComputeWorkGroupSize[i] = screen->compute_caps.max_block_size[i];
+       }
+ 
++      /* 1024 is the minimum of desktop OpenGL. A shader above the real limit
++       * does not compile. */
+       extensions->ARB_compute_shader =
+-         screen->compute_caps.max_threads_per_block >= 1024 &&
++         (screen->compute_caps.max_threads_per_block >= 1024 ||
++          (consts->VersionRequested >= 43 &&
++           consts->VersionRequested <= consts->VersionOnRequest)) &&
+          extensions->ARB_shader_image_load_store &&
+          extensions->ARB_shader_atomic_counters;
+ 
+diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
+index 9ce6ce8..c67af89 100644
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -1032,8 +1032,10 @@ st_api_create_context(struct pipe_frontend_screen *fscreen,
+    st_visual_to_context_mode(&attribs->visual, &mode);
+    if (attribs->visual.color_format == PIPE_FORMAT_NONE)
+       mode_ptr = NULL;
++   struct st_config_options options = attribs->options;
++   options.requested_version = attribs->major * 10 + attribs->minor;
+    st = st_create_context(attribs->profile, pipe, mode_ptr, shared_ctx,
+-                          &attribs->options, no_error,
++                          &options, no_error,
+                           !!fscreen->validate_egl_image);
+    if (!st) {
+       *error = ST_CONTEXT_ERROR_NO_MEMORY;
+@@ -1378,6 +1380,8 @@ get_version(struct pipe_screen *screen,
+    st_init_limits(screen, &consts, &extensions, options, api);
+    st_init_extensions(screen, &consts, &extensions, options, api);
+    version = _mesa_get_version(&extensions, &consts, api);
++   if (api == API_OPENGL_CORE)
++      version = MAX2(version, consts.VersionOnRequest);
+    free(consts.SpirVExtensions);
+    return version;
+ }

@@ -1,0 +1,15 @@
+# Keep scripts and patches LF on every system.
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.patch text eol=lf
+*.md text eol=lf
+*.dts text eol=lf
+*.dtsi text eol=lf
+*.config text eol=lf
+*.img binary
+*.png binary
+*.jpg binary
+*.gz binary
+*.xz binary
+*.deb binary

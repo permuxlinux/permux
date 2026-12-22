@@ -1,0 +1,115 @@
+#!/bin/bash
+# Kernels: list them, try one safely, go back
+#
+#   permux kernel                  installed kernels, and which one starts
+#   permux kernel try <version>    start this kernel once, then the normal one again
+#   permux kernel keep             make the running kernel the normal one, remove the older Permux kernels
+#   permux kernel fallback         start the ChromeOS kernel (6.6) once
+#
+# The firmware starts the kernel of slot A. Slot B holds the fallback, or a kernel on trial: it gets one start, and if it
+# fails the next start uses slot A again. An update is tried that way by itself, and kept once the desktop has been in use
+# for a minute.
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+spare=6.6.119-skw-150+ state=/var/lib/permux/kernel-trial log=/var/log/permux-kernel.log
+
+slots() { # sets disk and p, the prefix of its partitions
+  local root; root=$(findmnt -nvo SOURCE /)
+  disk=/dev/$(lsblk -nro PKNAME "$root" | head -1)
+  case $disk in *[0-9]) p=${disk}p ;; *) p=$disk ;; esac
+  [ "$(cgpt show -i 1 -l "$disk" 2>/dev/null)" = KernelA ] && [ "$(cgpt show -i 2 -l "$disk" 2>/dev/null)" = KernelB ]
+}
+image() { echo "/boot/vmlinux.kpart-initrd-$1"; }
+same() { [ -f "$1" ] && cmp -s -n "$(stat -c %s "$1")" "$1" "$2"; }
+put() { # image, partition: written, then read back from the disk
+  [ "$(stat -c %s "$1")" -le "$(blockdev --getsize64 "$2")" ] || die "$1 does not fit in $2."
+  dd if="$1" of="$2" bs=1M conv=fsync status=none
+  blockdev --flushbufs "$2"
+  same "$1" "$2" || die "Write error on $2."
+}
+slot() { # number, successful, tries, priority
+  cgpt add -i "$1" -S "$2" -T "$3" -P "$4" "$disk"; sync
+}
+# vtcheck would otherwise install a kernel by itself at the next start
+no_auto() { rm -f /boot/hash-* /etc/velvettools/testing; }
+prepare() { # makes the signed image, and checks that it starts this very system
+  [ -f "/boot/Image-$1" ] || die "There is no kernel $1. See: permux kernel"
+  if [ ! -f "$(image "$1")" ]; then echo "Preparing $1..."; NO_FLASH=yes vtbuild "$1" > "$log" 2>&1 || true; fi
+  futility vbutil_kernel --verify "$(image "$1")" --verbose > "$log.verify" 2>&1 || die "The kernel could not be prepared, see $log"
+  local root; root=$(grep -oE 'root=[^ ]+' "$log.verify" | head -1); rm -f "$log.verify"
+  [ "$(findfs "${root#root=}" 2>/dev/null)" = "$(findmnt -nvo SOURCE /)" ] || die "This kernel would start another disk ($root). Nothing was changed."
+}
+try() {
+  prepare "$1"
+  slot 2 0 0 0
+  put "$(image "$1")" "${p}2"
+  no_auto
+  slot 2 0 1 15
+}
+restore_spare() {
+  if [ -f "/boot/Image-$spare" ]; then
+    prepare "$spare"; same "$(image "$spare")" "${p}2" || put "$(image "$spare")" "${p}2"
+  fi
+  slot 2 1 0 5
+}
+keep() { # running kernel -> slot A
+  local k; k=$(uname -r)
+  [ "$k" != "$spare" ] || die "This is the fallback kernel: there is nothing to keep."
+  prepare "$k"
+  # Slot B keeps this kernel until slot A has been written and read back: the power may fail at any moment
+  if ! same "$(image "$k")" "${p}1"; then
+    put "$(image "$k")" "${p}2"; slot 2 1 2 15
+    put "$(image "$k")" "${p}1"
+  fi
+  slot 1 1 2 15; restore_spare; slot 1 1 2 10
+  no_auto; rm -f "$state"
+  echo "$k is now the normal kernel."
+  # Only this one and the fallback stay. A newer one may be installed and still waiting for its start
+  local mine old
+  mine=$(dpkg-query -W -f '${Version}' "linux-image-${k,,}" 2>/dev/null) || return 0
+  old=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' 'linux-image-*-permux*' 'linux-headers-*-permux*' 2>/dev/null \
+    | while read -r s n v; do if [ "$s" = ii ] && dpkg --compare-versions "$v" lt "$mine"; then echo "$n"; fi; done) || true
+  # shellcheck disable=SC2086
+  [ -z "$old" ] || { echo "Removing older kernels:" $old; DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=600 purge $old > "$log" 2>&1 || echo "See $log"; }
+}
+seat_in_use() { loginctl list-sessions --no-legend | awk '$4=="seat0" && $6=="user"{f=1} END{exit !f}'; }
+
+case ${1:-list} in
+  help|-h|--help) help ;;
+  list)
+    [ "$(id -u)" = 0 ] || exec sudo -- "$0" list
+    ok=; slots && ok=1
+    for f in /boot/Image-*; do
+      k=${f#/boot/Image-}; note=
+      [ "$k" = "$(uname -r)" ] && note="running"
+      if [ -n "$ok" ]; then
+        ! same "$(image "$k")" "${p}1" || note="${note:+$note, }normal"
+        ! same "$(image "$k")" "${p}2" || note="${note:+$note, }$([ "$k" = "$spare" ] && echo fallback || echo on trial)"
+      fi
+      printf '%-42s %s\n' "$k" "$note"
+    done ;;
+  try|update)
+    [ -n "${2:-}" ] || die "Which kernel? See: permux kernel"
+    as_root "$@"; slots || die "This disk has no KernelA and KernelB partitions."
+    try "$2"
+    # Only an update is kept by itself. A trial by hand is kept with "permux kernel keep"
+    if [ "$1" = update ]; then mkdir -p "${state%/*}"; echo "$2" > "$state"; else rm -f "$state"; fi
+    echo "Ready: the next start uses $2, once." ;;
+  keep) as_root "$@"; slots || die "This disk has no KernelA and KernelB partitions."; keep ;;
+  fallback) as_root "$@"; slots || die "This disk has no KernelA and KernelB partitions."; try "$spare"; echo "Ready: the next start uses $spare, once." ;;
+  # Run at each start by permux-kernel-check.service while an update waits for its verdict
+  check)
+    as_root "$@"; slots || exit 0
+    read -r k started < "$state" || exit 0
+    if [ "$(uname -r)" = "$k" ]; then
+      echo "$k $(( ${started:-0} + 1 ))" > "$state"; sync
+      # Someone who has opened a session and is still there after a minute has a working screen
+      n=0; while [ $n -lt 6 ]; do sleep 10; if seat_in_use; then n=$((n + 1)); else n=0; fi; done
+      keep
+    elif [ "$(cgpt show -i 2 -T "$disk")" = 0 ] && [ "$(cgpt show -i 2 -S "$disk")" = 0 ]; then
+      # It had its start and this is the old kernel again. If it had come up, it was only switched off too early
+      if [ "${started:-0}" -gt 0 ] && [ "$started" -lt 3 ]; then slot 2 0 1 15; echo "$k will be tried again at the next start."
+      else restore_spare; mv "$state" "${state%-trial}-failed"; echo "$k did not start, $(uname -r) stays. Try it again: permux kernel try $k"; fi
+    fi ;;
+  *) help >&2; exit 2 ;;
+esac

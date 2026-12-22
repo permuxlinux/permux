@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the updated Permux kernel once the desktop is in use, or give it up
+ConditionPathExists=/var/lib/permux/kernel-trial
+After=display-manager.service
+
+[Service]
+ExecStart=/usr/lib/permux/commands/kernel check
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Permux updates
+Exec=/usr/lib/permux/update-watch
+NoDisplay=true

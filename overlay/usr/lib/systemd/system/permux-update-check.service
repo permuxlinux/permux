@@ -1,0 +1,9 @@
+[Unit]
+Description=Look for updates
+
+[Service]
+Type=oneshot
+# Without Internet it fails, which is not worth an alert: the next one is in 2 hours
+ExecStart=-/usr/lib/permux/commands/update refresh
+Nice=15
+IOSchedulingClass=idle

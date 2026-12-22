@@ -1,0 +1,50 @@
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index ffc62d4..79b2c2a 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -455,7 +455,6 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+    switch (arch) {
+    case 6:
+    case 7:
+-   case 9:
+    case 11:
+    case 14:
+       if (!os_get_option("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+@@ -467,6 +466,7 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+       }
+       break;
+ 
++   case 9: /* experimental, see README.md of Permux */
+    case 10:
+    case 12:
+    case 13:
+diff --git a/src/panfrost/vulkan/panvk_vX_query_pool.c b/src/panfrost/vulkan/panvk_vX_query_pool.c
+index aa5d09c..6894055 100644
+--- a/src/panfrost/vulkan/panvk_vX_query_pool.c
++++ b/src/panfrost/vulkan/panvk_vX_query_pool.c
+@@ -49,8 +49,8 @@ panvk_per_arch(CreateQueryPool)(VkDevice _device,
+    uint32_t reports_per_query;
+    switch (pCreateInfo->queryType) {
+    case VK_QUERY_TYPE_OCCLUSION: {
+-      /* The counter is per core on Bifrost */
+-#if PAN_ARCH < 9
++      /* The counter is per core with the Job Manager */
++#if PAN_ARCH < 10
+       const struct panvk_physical_device *phys_dev =
+          to_panvk_physical_device(device->vk.physical);
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index 7b0d0f2..5e7e825 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -1602,8 +1602,9 @@ panvk_compile_shader(struct panvk_device *dev,
+ 
+       nir_shader *nir = info->nir;
+ 
++      /* Not on v9: mark_all_access_non_uniform() is not used there */
+       bool allow_merging_workgroups = false;
+-#if PAN_ARCH >= 9
++#if PAN_ARCH >= 10
+       nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+       allow_merging_workgroups =
+          valhall_can_merge_workgroups(nir);

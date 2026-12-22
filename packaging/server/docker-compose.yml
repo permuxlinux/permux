@@ -1,0 +1,13 @@
+# Web server of the Permux APT repository. The content is in ./repo, sent by tools/upload_finish.sh.
+# Only reachable from this machine: the tunnel forwards https://apt.permux.qd.je to http://localhost:59417
+services:
+  apt:
+    image: nginx:stable-alpine
+    container_name: permux-apt
+    restart: always
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./repo:/usr/share/nginx/html:ro
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "127.0.0.1:59417:80"

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Installer Permux
+Comment=Installe Permux sur un disque
+Exec=/usr/lib/permux/installer/permux-installer-gui
+Icon=permux
+Categories=System;

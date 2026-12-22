@@ -1,0 +1,89 @@
+rtc: mt6397: forget the alarm that fired
+
+The PMIC remembers that the alarm of its clock fired, and takes it for a
+request to start. Nothing cleared that: after a single alarm (rtcwake, or
+anything that wakes the computer up from suspend at a given time), turning
+it off started it again 0.3 s later, and so did the "power off" of the
+firmware. On a CM1406 the PMIC gave the alarm as its reason to start:
+PONSTS (0x0c) was 2, and RTC_BBPU 0x81.
+
+Clear it when the alarm fires, and once more when the system stops, for an
+alarm that fired under another kernel. The kernel of ChromeOS (6.6) does
+the same. Up to MT8188, TF-A also does it before it turns the PMIC off; its
+MT8189 platform does not.
+---
+diff --git a/drivers/rtc/rtc-mt6397.c b/drivers/rtc/rtc-mt6397.c
+index 22391896d..76ac43452 100644
+--- a/drivers/rtc/rtc-mt6397.c
++++ b/drivers/rtc/rtc-mt6397.c
+@@ -38,6 +38,22 @@ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
+ 	return ret;
+ }
+ 
++/* The PMIC remembers an alarm that fired, and starts again as soon as it is turned off */
++static void mtk_rtc_forget_alarm(struct mt6397_rtc *rtc)
++{
++	int ret;
++
++	ret = regmap_write(rtc->regmap, rtc->addr_base + RTC_BBPU,
++			   RTC_BBPU_KEY | RTC_BBPU_PWREN | RTC_BBPU_RESET_AL);
++	if (ret < 0) {
++		dev_err(rtc->rtc_dev->dev.parent,
++			"failed to clear the alarm: %d\n", ret);
++		return;
++	}
++
++	mtk_rtc_write_trigger(rtc);
++}
++
+ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
+ {
+ 	struct mt6397_rtc *rtc = data;
+@@ -52,6 +68,7 @@ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
+ 		if (regmap_write(rtc->regmap, rtc->addr_base + RTC_IRQ_EN,
+ 				 irqen) == 0)
+ 			mtk_rtc_write_trigger(rtc);
++		mtk_rtc_forget_alarm(rtc);
+ 		mutex_unlock(&rtc->lock);
+ 
+ 		return IRQ_HANDLED;
+@@ -400,6 +417,18 @@ static int mtk_rtc_probe(struct platform_device *pdev)
+ 	return devm_rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
+ }
+ 
++static void mtk_rtc_shutdown(struct platform_device *pdev)
++{
++	struct mt6397_rtc *rtc = platform_get_drvdata(pdev);
++
++	mutex_lock(&rtc->lock);
++	mtk_rtc_forget_alarm(rtc);
++	if (regmap_update_bits(rtc->regmap, rtc->addr_base + RTC_IRQ_EN,
++			       RTC_IRQ_EN_ONESHOT_AL, 0) == 0)
++		mtk_rtc_write_trigger(rtc);
++	mutex_unlock(&rtc->lock);
++}
++
+ #ifdef CONFIG_PM_SLEEP
+ static int mt6397_rtc_suspend(struct device *dev)
+ {
+@@ -450,6 +479,7 @@ static struct platform_driver mtk_rtc_driver = {
+ 		.pm = &mt6397_pm_ops,
+ 	},
+ 	.probe	= mtk_rtc_probe,
++	.shutdown = mtk_rtc_shutdown,
+ };
+ 
+ module_platform_driver(mtk_rtc_driver);
+diff --git a/include/linux/mfd/mt6397/rtc.h b/include/linux/mfd/mt6397/rtc.h
+index ea3185894..14a4f9254 100644
+--- a/include/linux/mfd/mt6397/rtc.h
++++ b/include/linux/mfd/mt6397/rtc.h
+@@ -15,6 +15,8 @@
+ #include <linux/rtc.h>
+ 
+ #define RTC_BBPU               0x0000
++#define RTC_BBPU_PWREN         BIT(0)
++#define RTC_BBPU_RESET_AL      BIT(3)
+ #define RTC_BBPU_CBUSY         BIT(6)
+ #define RTC_BBPU_KEY            (0x43 << 8)
+ 

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Tarkin external displays: the HDMI port and USB-C DisplayPort of quigon, with the two differences found in ChromeOS's
+ * mt8189-skywalker-tarkin.dts. Include after the audio dtsi, both outputs carry sound.
+ */
+#include "mt8189-quigon-hdmi.dtsi"
+#include "mt8189-quigon-dp.dtsi"
+
+/*
+ * The PMIC feeds the 1.0 V core of the HDMI bridge. The range has to be exact: on quigon the same regulator gives 3.0 V to
+ * the SD card.
+ */
+&mt6359_vpa_buck_reg {
+	regulator-min-microvolt = <1000000>;
+	regulator-max-microvolt = <1000000>;
+};
+
+&hdmi_bridge {
+	ivdd-supply = <&mt6359_vpa_buck_reg>;
+};
+
+/* The PHY tuning is obiwan's, tarkin runs on the driver's defaults */
+&dp_tx {
+	/delete-property/ phy-by-link-rate;
+	/delete-property/ phy-params;
+	/delete-property/ phy-params-hbr2;
+};

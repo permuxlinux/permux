@@ -1,0 +1,40 @@
+diff --git a/drivers/iommu/mtk_iommu.c b/drivers/iommu/mtk_iommu.c
+index b52e16b06..849fbd04c 100644
+--- a/drivers/iommu/mtk_iommu.c
++++ b/drivers/iommu/mtk_iommu.c
+@@ -608,22 +608,24 @@ static int mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
+ 	}
+ 
+ 	if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM)) {
+-		/* All ports should be in the same larb. just use 0 here */
+-		larbid = MTK_M4U_TO_LARB(fwspec->ids[0]);
+-		larb_mmu = &data->larb_imu[larbid];
+ 		region = data->plat_data->iova_region + regionid;
+ 
+-		for_each_set_bit(portid, &portid_msk, 32)
++		/* The ports may be spread over several larbs (DL_WITH_MULTI_LARB) */
++		for (i = 0; i < fwspec->num_ids; ++i) {
++			larbid = MTK_M4U_TO_LARB(fwspec->ids[i]);
++			portid = MTK_M4U_TO_PORT(fwspec->ids[i]);
++			larb_mmu = &data->larb_imu[larbid];
+ 			larb_mmu->bank[portid] = upper_32_bits(region->iova_base);
+ 
+-		dev_dbg(dev, "%s iommu for larb(%s) port 0x%lx region %d rgn-bank %d.\n",
+-			str_enable_disable(enable), dev_name(larb_mmu->dev),
+-			portid_msk, regionid, upper_32_bits(region->iova_base));
++			dev_dbg(dev, "%s iommu for larb(%s) port %d region %d rgn-bank %d.\n",
++				str_enable_disable(enable), dev_name(larb_mmu->dev),
++				portid, regionid, upper_32_bits(region->iova_base));
+ 
+-		if (enable)
+-			larb_mmu->mmu |= portid_msk;
+-		else
+-			larb_mmu->mmu &= ~portid_msk;
++			if (enable)
++				larb_mmu->mmu |= BIT(portid);
++			else
++				larb_mmu->mmu &= ~BIT(portid);
++		}
+ 	} else if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_INFRA)) {
+ 		if (MTK_IOMMU_HAS_FLAG(data->plat_data, CFG_IFA_MASTER_IN_ATF)) {
+ 			arm_smccc_smc(MTK_SIP_KERNEL_IOMMU_CONTROL,

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Démarre une seule fois le kernel mainline + Panfrost ; le démarrage suivant revient au kernel 6.6.
+#   sudo test-panfrost            sans Wi-Fi ni stockage interne (premiers essais)
+#   sudo test-panfrost complet    avec Wi-Fi et eMMC, une fois le premier essai réussi
+set -euo pipefail
+
+[ "$(id -u)" = 0 ] || { echo "À lancer avec sudo."; exit 1; }
+kver=$(cat /etc/velvettools/panfrost-kver)
+mode=${1:-base}
+case $mode in base|complet) ;; *) echo "Usage : sudo test-panfrost [complet]"; exit 1 ;; esac
+
+if [ "$(cat /etc/velvettools/panfrost-mode)" != "$mode" ] || [ ! -f "/boot/vmlinux.kpart-initrd-$kver" ]; then
+  echo "Préparation du kernel (quelques minutes)..."
+  cp "/usr/local/share/panfrost-dtb/$mode/"*.dtb "/boot/dtb-$kver/"
+  NO_FLASH=yes vtbuild "$kver"
+  echo "$mode" > /etc/velvettools/panfrost-mode
+fi
+# Sans ce fichier, vtcheck n'installe pas le kernel d'essai à la place du 6.6.
+rm -f "/boot/hash-$kver" /etc/velvettools/testing
+vttest "$kver" yes
+sync
+echo
+echo "Prêt. Redémarre puis Ctrl+U. Une fois sur le bureau : glxinfo -B | grep -i renderer"
+echo "Si l'écran reste noir plus de 2 minutes : maintiens le bouton d'alimentation, rallume, Ctrl+U."

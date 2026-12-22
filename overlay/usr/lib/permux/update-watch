@@ -1,0 +1,20 @@
+#!/bin/bash
+# Looks for updates when a session opens, then every 2 hours, and offers the new ones in a small notification.
+# Runs in the session (/etc/xdg/autostart/permux-update.desktop). To turn it off: the autostart settings of the desktop.
+seen= last=0 offer=
+trap '[ -z "$offer" ] || kill "$offer" 2>/dev/null' EXIT
+sleep 30
+while :; do
+  # The clock, not a long sleep: that one would not count the hours spent in suspend
+  if [ $(( $(date +%s) - last )) -ge 7200 ]; then
+    last=$(date +%s)
+    systemctl start permux-update-check.service 2>/dev/null
+    list=$(/usr/lib/permux/commands/update list)
+    if [ -n "$list" ] && [ "$list" != "$seen" ]; then
+      seen=$list
+      [ -z "$offer" ] || kill "$offer" 2>/dev/null
+      /usr/lib/permux/updater --offer & offer=$!
+    fi
+  fi
+  sleep 300
+done

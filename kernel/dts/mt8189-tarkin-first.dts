@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/* First boots: no PCIe (its probe once froze the Lenovo) and no eMMC, so the internal storage cannot be touched. */
+#include "mt8189-tarkin.dtsi"
+
+&pcie {
+	status = "disabled";
+};
+
+&pciephy {
+	status = "disabled";
+};

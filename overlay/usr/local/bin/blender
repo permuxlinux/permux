@@ -1,0 +1,12 @@
+#!/bin/bash
+# Blender 4.5 and later draw with the GPU, thanks to permux-opengl. Older ones need geometry shaders, which this GPU does not
+# have: the processor draws them. EEVEE does not work on this GPU yet: BLENDER_CPU=1 blender
+# Debian 13 only has 4.3. A newer one goes in /opt/blender
+b=${BLENDER:-/opt/blender/blender}; [ -x "$b" ] || b=/usr/bin/blender
+if [ "$b" = /usr/bin/blender ]; then v=$(dpkg-query -W -f '${Version}' blender 2>/dev/null)
+else v=$(basename "$(dirname "$b")"/[0-9]*.[0-9]*); fi
+if [ -z "${BLENDER_CPU:-}" ] && [ -f /etc/ld.so.conf.d/00-permux-opengl.conf ] && dpkg --compare-versions "${v:-0}" ge 4.5; then
+  export PAN_MESA_DEBUG=${PAN_MESA_DEBUG:-gl3}
+  exec "$b" --python /usr/lib/permux/blender-start.py "$@"
+fi
+exec env LIBGL_ALWAYS_SOFTWARE=1 "$b" "$@"

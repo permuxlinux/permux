@@ -1,0 +1,10 @@
+v4l2_request_drv_video.so is libva-v4l2_request 1.3, by Ondrej Jirman <megi@xff.cz>:
+https://github.com/AsahiLinux/asahi-va-driver/archive/refs/tags/1.3.tar.gz
+with one patch by zoan37, for the picture format of MediaTek decoders:
+port/quigon/patches/libva-v4l2-request-mtk-mm21.patch in https://github.com/zoan37/lenovo-slim3-chromebook-omarchy
+These are its complete sources.
+
+Licence: GNU General Public License, version 3 or (at your option) any later version. It comes without any warranty.
+The full text is in /usr/share/common-licenses/GPL-3 on Debian, and on https://www.gnu.org/licenses/gpl-3.0.html
+
+scp.img is the firmware of the video decoder, by MediaTek, unmodified, from linux-firmware. Licence: LICENCE.mediatek.

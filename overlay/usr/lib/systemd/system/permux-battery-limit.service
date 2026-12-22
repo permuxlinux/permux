@@ -1,0 +1,10 @@
+[Unit]
+Description=Charge limit of the battery
+ConditionPathExists=/etc/permux/battery-limit
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/permux/commands/battery limit apply
+
+[Install]
+WantedBy=multi-user.target

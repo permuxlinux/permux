@@ -1,0 +1,2 @@
+# The VA-API driver puts decoded frames in this heap
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"

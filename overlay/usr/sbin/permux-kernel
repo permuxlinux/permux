@@ -1,0 +1,4 @@
+#!/bin/sh
+# Old name of "permux kernel"
+case ${1:-} in liste) set -- list ;; essai) shift; set -- try "$@" ;; garder) set -- keep ;; secours) set -- fallback ;; esac
+exec /usr/bin/permux kernel "$@"

@@ -1,0 +1,5 @@
+# The driver of the Mali-G57 announces OpenGL 3.1 only, and many games refuse to start. This adds 3.3, and 4.3 for the programs
+# that ask for it (permux-opengl): everything in them works except geometry and tessellation shaders.
+[ -n "${PAN_MESA_DEBUG:-}" ] || export PAN_MESA_DEBUG=gl3
+# Vulkan (permux-vulkan) is experimental: only the programs that ask for it use it. GTK 4 would take it by itself
+[ -n "${GDK_DISABLE:-}" ] || export GDK_DISABLE=vulkan

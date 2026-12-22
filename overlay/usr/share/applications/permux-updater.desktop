@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Permux updates
+Name[fr]=Mises à jour Permux
+Comment=Install the updates of Debian and Permux
+Comment[fr]=Installe les mises à jour de Debian et de Permux
+Exec=/usr/lib/permux/updater
+Icon=permux
+Categories=System;
+StartupWMClass=permux-updater

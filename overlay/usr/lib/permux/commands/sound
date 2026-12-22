@@ -1,0 +1,18 @@
+#!/bin/bash
+# Sound: outputs, test, restart
+#
+#   permux sound            outputs and inputs, * marks the one in use
+#   permux sound test       say "front left, front right" on the output in use
+#   permux sound restart    restart the sound, when it stopped working
+set -euo pipefail
+. /usr/lib/permux/lib.sh
+case ${1:-show} in
+  help|-h|--help) help ;;
+  show) in_session wpctl status | sed -n '/^Audio/,/^Video/p' | sed -n '/Sinks:/,/Filters:/p' | sed 's/^[^A-Za-z0-9*]*//; /^Filters:/d; /^$/d; s/Sinks:/Outputs/; s/Sources:/Inputs/; s/^\([0-9*]\)/  \1/' ;;
+  test) in_session speaker-test -c 2 -t wav -l 1 > /dev/null ;;
+  restart)
+    in_session systemctl --user restart pipewire pipewire-pulse wireplumber; sleep 3
+    in_session wpctl status | grep -q 'Dummy Output' && die "Still no sound card. Restart the Chromebook, then: permux report"
+    echo "Sound restarted." ;;
+  *) help >&2; exit 2 ;;
+esac

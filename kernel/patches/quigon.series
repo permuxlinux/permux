@@ -1,0 +1,27 @@
+# quigon's patches, in the order they are applied (refs/lenovo-slim3-chromebook-omarchy/port/quigon/patches).
+# mainline-mtk-wdt-stop-in-sleep.patch does not apply to this base: 0002 replaces it.
+mainline-mtk-wdt-arm-at-boot.patch
+mainline-mt8189-gpu.patch
+mainline-mt8189-display.patch
+mainline-pcie-gen3-chromeos-init.patch
+mainline-mt8189-audio.patch
+mainline-mt8189-suspend.patch
+mainline-panfrost-mt8189-suspend.patch
+mainline-mt8189-smi-bus-sel.patch
+mainline-mt8189-gpu-ref-mux-mainpll.patch
+mainline-mtk-crtc-route-priv.patch
+mainline-mt8189-rdma-golden.patch
+mainline-mm-vma-mmap-error-unlink.patch
+mainline-mt6359-rtc-year-1968.patch
+mainline-mt8189-thermal.patch
+mainline-mt8189-vcodec.patch
+mainline-mt8189-vcodec-wip.patch
+mainline-mt8189-vdec-gce-fixes.patch
+mainline-mt8189-vdec-working.patch
+# External displays: HDMI (ITE IT61620), then DisplayPort over USB-C
+mainline-mt8189-hdmi.patch
+mainline-mt8189-usbc-dp.patch
+mainline-mt8189-dp-review-fixes.patch
+mainline-it61620-audio-s24.patch
+mainline-it61620-eld.patch
+mainline-mt8189-hdmi-audio-be-s24.patch

@@ -1,0 +1,12 @@
+[Unit]
+Description=Apply the power profile chosen in the desktop to the MT8189
+After=power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+
+[Service]
+ExecStart=/usr/lib/permux/commands/power watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

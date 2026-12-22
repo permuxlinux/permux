@@ -1,0 +1,13 @@
+[Unit]
+Description=CM1406 audio driver
+# Stays blacklisted for autoloading: the same driver crashes the 6.6 kernel
+ConditionKernelVersion=>=7
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe mt8189-nau8825
+
+[Install]
+WantedBy=multi-user.target

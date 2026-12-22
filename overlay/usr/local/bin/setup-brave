@@ -1,0 +1,14 @@
+#!/bin/bash
+# Makes the menu entries and the default browser use /usr/local/bin/brave-browser. Run as root after installing Brave.
+set -euo pipefail
+mkdir -p /usr/local/share/applications
+for f in brave-browser com.brave.Browser; do
+  sed 's,^Exec=/usr/bin/brave-browser-stable,Exec=/usr/local/bin/brave-browser,' "/usr/share/applications/$f.desktop" > "/usr/local/share/applications/$f.desktop"
+done
+update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/brave-browser 300
+update-alternatives --install /usr/bin/gnome-www-browser gnome-www-browser /usr/local/bin/brave-browser 300
+mkdir -p /etc/xdg
+[ -f /etc/xdg/mimeapps.list ] || printf '[Default Applications]\n' > /etc/xdg/mimeapps.list
+for t in text/html x-scheme-handler/http x-scheme-handler/https application/xhtml+xml; do
+  grep -q "^$t=" /etc/xdg/mimeapps.list || sed -i "/^\[Default Applications\]/a $t=brave-browser.desktop" /etc/xdg/mimeapps.list
+done
