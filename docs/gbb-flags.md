@@ -3,12 +3,6 @@
 > **N'ouvre pas le Chromebook.** Il n'y a pas de vis de protection à chercher : sur les modèles à puce Ti50, tout se fait par
 > commandes, depuis ChromeOS.
 
-**Pas encore testé sur un CM1406.** Ce guide suit la documentation de Google et de MrChromebox (liens en bas).
-
-## En as-tu besoin ?
-
-Non, pas pour installer ou utiliser Permux. C'est un confort et une sécurité en plus.
-
 | | Sans les flags | Avec les flags `0x19` |
 |---|---|---|
 | Démarrer Permux | Oui | Oui |
