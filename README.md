@@ -1,5 +1,7 @@
 # Permux
 
+**READ THE WIKI: https://github.com/permuxlinux/wiki BEFORE INSTALLING ANYTHING**
+
 **Debian for CM14 (French Île-de-France school laptops), powered by a custom kernel and a lot of Claude-assisted development!**
 
 [Lire en français](README.fr.md)
