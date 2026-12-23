@@ -16,10 +16,6 @@ Most things are running surprisingly well, although Minecraft still suffers from
 
 ## Installation & Compatibility
 
-Installation instructions, supported features, and compatibility details are available on the project website:
-
-https://permux.qd.je/
-
 The full guide is also here, in French: [docs/guide.md](docs/guide.md). The installer offers KDE Plasma (Wayland) or XFCE (Xorg), and
 installs only the one you choose.
 
